@@ -1,16 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PlanningTask } from '../planning/model';
-import { tutorPhaseNames, tutorWorkflow, type TutorAction, type TutorPlan } from '../planning/tutor-workflow';
+import { tutorPhaseNames, tutorWorkflow, type TutorRecordAction, type TutorPlan } from '../planning/tutor-workflow';
 
-export type TutorSave = (task: PlanningTask, action: TutorAction) => Promise<void>;
+export type TutorSave = (task: PlanningTask, action: TutorRecordAction) => Promise<void>;
 
-export function TutorInstructions({ task, plan, day, today, onOpen, onSave }: {
+export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guided = false, onContinue }: {
   task: PlanningTask;
   plan: TutorPlan;
   day?: string;
   today: string;
-  onOpen: () => void;
+  onOpen?: () => void;
   onSave: TutorSave;
+  guided?: boolean;
+  onContinue?: () => void;
 }) {
   const state = tutorWorkflow(task);
   const next = state.phases[0];
@@ -22,12 +24,19 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave }: {
   const canReview = !state.retryDay || today > state.retryDay;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (guided && next !== 'exercise') heading.current?.focus();
+  }, [guided, next]);
   if (task.status === 'completed') return null;
 
-  async function save(action: TutorAction) {
+  async function save(action: TutorRecordAction) {
     setError('');
     setSaving(true);
-    try { await onSave(task, action); }
+    try {
+      await onSave(task, action);
+      if (action.phase === 'defer') onContinue?.();
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : '記録を保存できません。'); }
     finally { setSaving(false); }
   }
@@ -44,20 +53,27 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave }: {
   };
   const missingNumbers = state.count !== null && state.count > state.questions.length;
   const showNumbers = (next === 'correction' || next === 'review' || next === 'check') && state.questions.length > 0;
-  const blocked = saving || task.isRunning || (task.currentDuration ?? 0) > 0;
+  const timerPending = task.isRunning || (task.currentDuration ?? 0) > 0;
+  const deferred = state.deferredDay === today;
+  const blocked = saving || timerPending || deferred;
   const showAssessment = next === 'grading' || next === 'correction' && missingNumbers;
 
-  return <section className="sheet-tutor-instructions" aria-label="家庭教師からの指示">
-    <h4>家庭教師からの指示{date ? '　' + date : ''}</h4>
-    <p>{task.materialName} ／ {task.title}</p>
-    <p>範囲 {plan.scope ?? '未確認'}</p>
-    <p>家庭教師CLIが学習記録と空き枠から配置。分数は工程ごとの仮見積です。</p>
-    {plan.recoveryDeadline && <p className="sheet-deadline-badge sheet-deadline-overdue">期限後の回復予定（確定期限 {plan.recoveryDeadline}）</p>}
-    {steps.length > 0 && <ul>{steps.map((step, index) => <li key={index}>
+  const nextMinutes = plan.steps.find(step => step.phase === next && step.day >= today)?.minutes ??
+    plan.remaining?.find(step => step.phase === next)?.minutes;
+  const splitPhase = (next === 'exercise' || next === 'correction') &&
+    (plan.steps.some(step => step.phase === next && step.day > today) || remaining.some(step => step.phase === next));
+  return <section className={`sheet-tutor-instructions${guided ? ' sheet-tutor-guided' : ''}`} aria-label="家庭教師からの指示">
+    <h4 ref={heading} tabIndex={guided ? -1 : undefined}>{guided ? '次にやること' : '家庭教師からの指示' + (date ? '　' + date : '')}</h4>
+    {!guided && <>
+      <p>{task.materialName} ／ {task.title}</p>
+      <p>範囲 {plan.scope ?? '未確認'}</p>
+      {plan.recoveryDeadline && <p className="sheet-deadline-badge sheet-deadline-overdue">期限後の回復予定（確定期限 {plan.recoveryDeadline}）</p>}
+    </>}
+    {!guided && steps.length > 0 && <ul>{steps.map((step, index) => <li key={index}>
       <strong>{tutorPhaseNames[step.phase]}{step.conditional && state.count === null && '（予備枠）'}</strong>
       {' '}{step.minutes}分{step.estimated && '（仮見積）'}。{instructions[step.phase]}
     </li>)}</ul>}
-    {(scheduled.length > 0 || remaining.length > 0 || unlisted.length > 0) && <details>
+    {!guided && (scheduled.length > 0 || remaining.length > 0 || unlisted.length > 0) && <details>
       <summary>予定済み工程と残工程</summary>
       {scheduled.length > 0 && <ul aria-label="予定済み工程">{scheduled.map((step,index)=>
         <li key={index}>{step.day} {tutorPhaseNames[step.phase]} {step.minutes}分{step.conditional && state.count === null && '（予備枠）'}</li>)}</ul>}
@@ -68,19 +84,24 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave }: {
           {unlisted.map(phase=><li key={phase}>{tutorPhaseNames[phase]}（時間未確認）</li>)}</ul>
       </>}
     </details>}
-    {next ? <p><strong>次にやること {tutorPhaseNames[next]}</strong>。{instructions[next]}</p> :
-      <p>理解確認までできました。課題の状態を確認しよう。</p>}
+    {next ? <p><strong>{guided ? '' : '次にやること '}{tutorPhaseNames[next]}{guided && nextMinutes ? '（約' + nextMinutes + '分）' : ''}</strong>。{instructions[next]}</p> :
+      <p>理解確認までできました。</p>}
+    {guided && plan.scope && <p>範囲 {plan.scope}</p>}
+    {guided && timerPending && <p>先にタイマーを止めて、学習時間を保存しよう。</p>}
+    {guided && deferred && <p>残ったところは次の学習プランに入ります。</p>}
+    {guided && splitPhase && <p>範囲がまだ残っていたら、時間を保存して今日はここまでにしよう。</p>}
     {showNumbers && <p>解き直す問題 {state.questions.join('、')}</p>}
     {next === 'correction' && missingNumbers && <p>番号が未登録の誤答は、採点した答案で確認しよう。</p>}
-    {next === 'exercise' && <><button onClick={onOpen}>学習を開く</button>
-      <button disabled={blocked} onClick={() => void save({ phase: 'exercise' })}>演習を終えた</button></>}
+    {next === 'exercise' && <>{onOpen && <button onClick={onOpen}>学習を開く</button>}
+      <button disabled={blocked} onClick={() => void save({ phase: 'exercise' })}>{guided ? '範囲の演習を終えた' : '演習を終えた'}</button></>}
     {showAssessment && <form key={next} onSubmit={event => {
       event.preventDefault();
+      if (blocked) return;
       const form = new FormData(event.currentTarget);
       const questions = String(form.get('questions') ?? '').split(/[、,，\n]+/).map(q => q.trim()).filter(Boolean);
       void save({ phase: 'grading', count: next === 'correction' ? state.count! : Number(form.get('count')), questions });
     }}>
-      {next === 'grading' && <label>誤答数 <input type="number" name="count" min={0} max={100000} required defaultValue={state.count ?? ''}/></label>}
+      {next === 'grading' && <label>{guided ? 'まちがえた数（誤答数）' : '誤答数'} <input type="number" name="count" min={0} max={100000} required defaultValue={state.count ?? ''}/></label>}
       <label>誤答の問題番号 <input name="questions" defaultValue={state.questions.join('、')} placeholder="答案に番号がある場合に入力"/></label>
       <button disabled={blocked}>{next === 'grading' ? '採点結果を記録' : '問題番号を記録'}</button>
     </form>}
@@ -88,6 +109,9 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave }: {
     {next === 'check' && <><button disabled={blocked} onClick={() => void save({ phase: 'check', passed: true })}>自力で解けた</button>
       <button disabled={blocked} onClick={() => void save({ phase: 'check', passed: false })}>まだ解けない</button></>}
     {next === 'review' && <button disabled={blocked || !canReview} onClick={() => void save({ phase: 'review' })}>{canReview ? '再復習を終えた' : '翌日以降に再復習'}</button>}
+    {guided && onContinue && (!next || deferred || next === 'review' && !canReview ?
+      <button type="button" onClick={onContinue}>今日のプランに戻る</button> :
+      <button type="button" disabled={blocked} onClick={() => void save({ phase: 'defer' })}>今日はここまで</button>)}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

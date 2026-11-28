@@ -32,8 +32,9 @@ export function endDisplay(task:PlanningTask,plan:LearningSchedule|null){const i
 export function targetDisplay(task:PlanningTask,plan:LearningSchedule|null,tasks:PlanningTask[],today:string){const fixed=displayItem(task,plan).baseline.targetDay;if(fixed)return{day:fixed,label:'固定目標'};const quantityGoal=task.planning?.questionGoal;if(quantityGoal){const day=Object.keys(quantityGoal.plan.daily).sort().at(-1);if(day)return{day,label:'数量固定目標 r'+quantityGoal.revision};}if(plan&&!plan.provisional&&Object.keys(plan.capacities).length&&planOf(task).ranges.length){const candidate=makeBaseline(task,[task],plan.capacities,tasks,today,'preview',null);if(candidate.targetDay)return{day:candidate.targetDay,label:'推定候補（未採用）'};}return{day:null,label:'算出条件不足'};}
 export function historyDay(h:PlanningTask['history'][number]){return typeof h.endAt==='number'&&Number.isFinite(h.endAt)?getJstDay(h.endAt):h.date&&validDay(h.date)?h.date:null;}
 export function visibleTutorSteps(task:PlanningTask,item:ScheduleItem){
- const phases=item.tutor?.steps.length&&task.status!=='completed'?tutorWorkflow(task).phases:[];
- return item.tutor?.steps.filter(step=>phases.includes(step.phase))??[];
+ if(!item.tutor?.steps.length||task.status==='completed')return [];
+ const {phases,deferredDay}=tutorWorkflow(task);
+ return item.tutor.steps.filter(step=>phases.includes(step.phase)&&step.day!==deferredDay);
 }
 export function dayDisplay(task:PlanningTask,item:ScheduleItem,plan:LearningSchedule|null,day:string){
  const registered=planRegistered(task,plan),ranges=registered?item.ranges.filter(r=>r.day===day):[],adopted=boundProposals(task,plan).filter(b=>b.record.selected&&b.record.adoptedDay===day);

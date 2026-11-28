@@ -31,18 +31,20 @@ export type TutorProgress = {
   correctedAt?: number;
   check?: { at: number; passed: boolean };
   reviewedAt?: number;
+  deferredAt?: number;
 };
 
 export type TutorAction =
   | { phase: 'exercise' | 'correction' | 'review' }
   | { phase: 'grading'; count: number; questions: string[] }
   | { phase: 'check'; passed: boolean };
+export type TutorRecordAction = TutorAction | { phase: 'defer' };
 
 const validTime = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 
 export function validateTutorProgress(progress: TutorProgress) {
-  const { exerciseAt, assessment, correctedAt, check, reviewedAt } = progress;
-  for (const time of [exerciseAt, assessment?.at, correctedAt, check?.at, reviewedAt]) {
+  const { exerciseAt, assessment, correctedAt, check, reviewedAt, deferredAt } = progress;
+  for (const time of [exerciseAt, assessment?.at, correctedAt, check?.at, reviewedAt, deferredAt]) {
     if (time !== undefined && !validTime(time)) throw Error('学習工程の記録日時を確認してください。');
   }
   if (assessment && (!validTime(assessment.at) || !Number.isSafeInteger(assessment.count) ||
@@ -90,12 +92,17 @@ export function tutorWorkflow(task: PlanningTask) {
   const retry = !!check && !check.passed;
   if (retry && !(progress?.reviewedAt && progress.reviewedAt > check.at)) phases.push('review');
   if (!check?.passed || !corrected) phases.push('check');
-  return { phases, count, questions, graded, corrected, retryDay: retry ? getJstDay(check.at) : null };
+  return { phases, count, questions, graded, corrected, retryDay: retry ? getJstDay(check.at) : null,
+    deferredDay: progress?.deferredAt ? getJstDay(progress.deferredAt) : null };
 }
 
-export function recordTutorAction(task: PlanningTask, plan: TaskPlan, action: TutorAction, now: number): TaskPlan {
+export function recordTutorAction(task: PlanningTask, plan: TaskPlan, action: TutorRecordAction, now: number): TaskPlan {
   const state = tutorWorkflow(task);
   const progress = { ...plan.tutorProgress };
+  if (action.phase === 'defer') {
+    if (!state.phases.length || state.deferredDay === getJstDay(now)) throw Error('今日の学習プランを確認してください。');
+    return { ...plan, tutorProgress: { ...progress, deferredAt: now } };
+  }
   const addingNumbers = action.phase === 'grading' && state.phases[0] === 'correction' && state.count === action.count;
   if (state.phases[0] !== action.phase && !addingNumbers) throw Error('先に表示されている工程を終えてください。');
   if (action.phase === 'exercise') progress.exerciseAt = now;

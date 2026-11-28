@@ -65,7 +65,7 @@ function heldReason(entry:SyncTask,item:ScheduleItem,old:ScheduleItem|undefined,
   if(phases.some((phase,index)=>phase!==state.phases[index])||!phases.length&&!old?.tutor||
      item.tutor.remaining&&phases.length!==state.phases.length||
      item.tutor.remaining?.some(step=>step.conditional!==(step.phase==='correction'&&state.count===null))||
-     item.tutor.steps.some(step=>step.conditional!==(step.phase==='correction'&&state.count===null)||
+     item.tutor.steps.some(step=>step.day===state.deferredDay||step.conditional!==(step.phase==='correction'&&state.count===null)||
        state.retryDay&&(step.phase==='review'||step.phase==='check')&&step.day<=state.retryDay)){
    return '演習・採点・直し・理解確認の最新状態と一致しない';
   }

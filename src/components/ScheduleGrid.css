@@ -104,4 +104,19 @@
 .sheet-tutor-instructions input[type="number"]{width:6rem}
 .sheet-tutor-instructions input[name="questions"]{width:100%;box-sizing:border-box}
 .sheet-tutor-instructions button{margin:3px 4px 3px 0}
+.sheet-tutor-guided{padding:1rem;overflow-wrap:anywhere}
+.sheet-tutor-guided p{margin:.4rem 0}
+.sheet-tutor-guided h4{font-weight:750}
+.sheet-tutor-guided button{min-height:44px;padding:.45rem .75rem;border:1px solid #274a92;border-radius:.65rem;background:#2e4eaa;color:#fff;font-weight:700}
+.sheet-tutor-guided button:disabled{background:#eef2f8;color:#52637e;border-color:#cbd5e1}
+.sheet-tutor-guided input{padding:.4rem;border:1px solid #a4b7d6;border-radius:.45rem;background:#fff}
 .sheet-run.sheet-tutor-recovery{outline:1px solid #a55f14;outline-offset:0}
+.sheet-pace-forecast{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;margin:.75rem 0}
+.sheet-pace-forecast button,.sheet-future-candidates{border:1px solid #cbd5e1;border-radius:.65rem;background:#fff;padding:.6rem .75rem;color:#1e293b}
+.sheet-pace-forecast button{text-align:left;cursor:pointer}
+.sheet-pace-forecast button span{display:block;font-size:.8rem;color:#475569}
+.sheet-future-candidates{margin-bottom:.75rem}
+.sheet-future-candidates p{margin:.5rem 0}
+.sheet-future-candidates li{display:flex;align-items:baseline;flex-wrap:wrap;gap:.4rem .75rem;padding:.4rem 0;border-top:1px solid #e2e8f0}
+.sheet-future-candidates li button{text-align:left;font-weight:700;color:#1d4ed8;overflow-wrap:anywhere}
+@media(max-width:420px){.sheet-pace-forecast button{padding:.45rem}.sheet-pace-forecast button span{font-size:.72rem}}

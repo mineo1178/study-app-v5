@@ -1,10 +1,10 @@
 import { doc, runTransaction, type Firestore } from "firebase/firestore";
 import { taskWriteVersion, retryTaskWrite } from '../task-write';
 import { emptyPlan, rangeComplete, validatePlan, validatePlanTransition, type PlanningTask, type TaskPlan } from "./model";
-import { tutorWorkflow } from './tutor-workflow';
+import { recordTutorAction, tutorWorkflow, type TutorRecordAction } from './tutor-workflow';
 import { materialTaskIdentity } from './material-binding';
 import { canConfirmWorkload } from './workload';
-export async function saveTaskPlan(db: Firestore, family: string, taskId: string, expectedRevision: number, plan: TaskPlan, active: () => boolean, complete = false, scheduleContext?:{uid:string;versionId:string|null;workloadIdentity?:string}) {
+export async function saveTaskPlan(db: Firestore, family: string, taskId: string, expectedRevision: number, plan: TaskPlan, active: () => boolean, complete = false, scheduleContext?:{uid:string;versionId:string|null;workloadIdentity?:string}, tutorRecord?:{action:TutorRecordAction;at:number}) {
   validatePlan(plan);
   if(plan.wbs && plan.wbs.taskId!==taskId)throw Error("WBSの対象課題を確認してください。");
   return retryTaskWrite(() => runTransaction(db, async tx => {
@@ -20,6 +20,10 @@ export async function saveTaskPlan(db: Firestore, family: string, taskId: string
     }
     const old = task.planning ?? emptyPlan();
     if (old.revision !== expectedRevision) throw new Error("別の端末で計画が更新されました。最新の計画を開き直してください。");
+    if(tutorRecord){
+      const latest={...task,id:taskId,history:task.history??[]} as PlanningTask;
+      recordTutorAction(latest,old,tutorRecord.action,tutorRecord.at);
+    }
     validatePlanTransition(old, plan);
     if(JSON.stringify(old.tutorProgress)!==JSON.stringify(plan.tutorProgress)&&(task.isRunning||task.currentDuration>0||task.status==='completed')){
       throw Error("課題の状態が変わりました。最新の記録を確認してください。");

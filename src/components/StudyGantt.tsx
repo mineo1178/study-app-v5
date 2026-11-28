@@ -31,7 +31,7 @@ import { recordTutorAction } from '../planning/tutor-workflow';
 import type { TutorSave } from './TutorInstructions';
 import { getJstDay, SUBJECTS } from '../review/model';
 import './ScheduleGantt.css';
-type Props=ComponentProps<typeof LegacyStudyGantt>&{onTaskList:()=>void;onActual:(id:string,rangeId:string,actual:ScheduleActual)=>void};
+type Props=ComponentProps<typeof LegacyStudyGantt>&{onTaskList:()=>void;onActual:(id:string,rangeId:string,actual:ScheduleActual)=>void;schedule?:ReturnType<typeof useLearningSchedule>;onTutorSave?:TutorSave};
 const dateLabel=(day:string)=>{const d=new Date(day+'T00:00:00+09:00');return `${Number(day.slice(5,7))}/${Number(day.slice(8))}(${'日月火水木金土'[d.getUTCDay()===6?0:d.getUTCDay()+1]})`;};
 const timestamp=()=>Date.now();
 export function StudyGantt(props:Props){
@@ -41,7 +41,8 @@ export function StudyGantt(props:Props){
  const [showWorkload,setShowWorkload]=useState(false);
  const [recoveryCandidate,setRecoveryCandidate]=useState<LearningSchedule|null>(null);
  const importInput=useRef<HTMLInputElement>(null),[importNotice,setImportNotice]=useState('');
- const schedule=useLearningSchedule(db,familyId,uid,sample,active),plan=schedule.plan;
+ const standaloneSchedule=useLearningSchedule(db,familyId,uid,sample,active,!props.schedule);
+ const schedule=props.schedule??standaloneSchedule,plan=schedule.plan;
  const sync=schedule.syncState,syncLabel=schedule.syncError?'エラー':sync?({synced:'同期済み',pending:'更新待ち',partial:'一部保留',error:'エラー'} as const)[sync.status]:'更新待ち';
  const eventScope=JSON.stringify([db?.app.options.projectId??'sample',familyId,uid,sample]),events=useStudyEvents(eventScope,active);
  const [binding,setBinding]=useState(''),[today,setToday]=useState(()=>getJstDay(Date.now())),[start,setStart]=useState(()=>addDays(getJstDay(Date.now()),-14)),[span,setSpan]=useState(29),[busy,setBusy]=useState(false),[error,setError]=useState(''),[legacy,setLegacy]=useState(false),[allMaterials,setAllMaterials]=useState(false),[selected,setSelected]=useState<{taskId:string;rangeId:string}|null>(null),[proposal,setProposal]=useState('');
@@ -78,16 +79,16 @@ export function StudyGantt(props:Props){
   else if((tasks.find(t=>t.id===task.id)?.planning?.revision??0)!==next.revision)throw Error('目標が更新されました。開き直してください。');
   if(active())props.onLocal(task.id,{planning:{...next,revision:next.revision+1}});
  }
- const saveTutor:TutorSave=async(task,action)=>{
+ const saveTutor:TutorSave=props.onTutorSave??(async(task,action)=>{
   if(!active()||schedule.loading||schedule.error)throw Error('最新の予定と学習記録を確認してください。');
   if(task.isRunning||(task.currentDuration??0)>0)throw Error('タイマーの学習記録を先に保存してください。');
-  const next=recordTutorAction(task,planOf(task),action,Date.now());
+  const at=Date.now(),next=recordTutorAction(task,planOf(task),action,at);
   if(!sample){
    if(!db)throw Error('保存先を確認できません。');
-   await saveTaskPlan(db,familyId,task.id,next.revision,next,active);
+   await saveTaskPlan(db,familyId,task.id,next.revision,next,active,false,undefined,{action,at});
   }
   if(active())props.onLocal(task.id,{planning:{...next,revision:next.revision+1}});
- };
+ });
  const saveQuestion:QuestionSave=async(task,change)=>{if(!active()||schedule.loading)throw Error('最新計画を確認してください。');if(change.goal&&displayItem(task,plan).baseline.targetDay)throw Error('採用済み固定目標を先に確認してください。');const next=updateQuestion(task,change,Date.now());if(!sample){if(!db)throw Error('保存先未確認');await saveTaskPlan(db,familyId,task.id,next.revision,next,active,false,{uid,versionId:plan?plan.planId+'--r'+plan.revision:null});}if(active())props.onLocal(task.id,{planning:{...next,revision:next.revision+1}});};
  async function saveWorkload(task:Props['tasks'][number],draft:{label:string;units:string;minutes:string}){
   if(!active()||schedule.loading||schedule.error)throw Error('最新計画と認証を確認してください。');

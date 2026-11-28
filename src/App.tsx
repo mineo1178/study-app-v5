@@ -1,4 +1,10 @@
-import { tutorWorkflow } from "./planning/tutor-workflow";
+import { recordTutorAction, tutorWorkflow } from "./planning/tutor-workflow";
+import { TutorInstructions, type TutorSave } from "./components/TutorInstructions";
+import { TodayStudyPlan } from "./components/TodayStudyPlan";
+import { planOf } from "./planning/model";
+import { saveTaskPlan } from "./planning/repository";
+import { useLearningSchedule } from "./planning/use-learning-schedule";
+import { getJstDay } from "./review/model";
 import {bindingFamily} from './planning/material-binding';
 import {useMaterialBindings} from './planning/use-material-bindings';
 import {taskDisplayName} from './planning/material-display';
@@ -186,7 +192,7 @@ if (hasFirebaseConfig) {
 // ==========================================
 
 const FAMILY_ID = "oomine-study-2026";
-const APP_VERSION = "v1.89.39";
+const APP_VERSION = "v1.89.40";
 
 // Firestore Path 固定（変更禁止）
 // 実DB構造:
@@ -1248,6 +1254,9 @@ const TaskDetailModal = ({
   allTasks = [],
   calculationInput,
   calculationRunning,
+  tutorInstructions,
+  tutorPhasePending,
+  tutorExercise,
 }: any) => {
   if (!task) return null;
   const conf = SUBJECT_CONFIG[task.subject as Subject];
@@ -1287,7 +1296,7 @@ const TaskDetailModal = ({
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-5 md:px-7 md:py-7 lg:px-8 lg:py-8 space-y-6 md:space-y-7 lg:space-y-8 scroll-smooth pb-10 md:pb-12">
-          <div className="space-y-2 md:space-y-3">
+          {!tutorPhasePending && <div className="space-y-2 md:space-y-3">
             <label className="text-[10px] md:text-[11px] lg:text-xs font-bold text-slate-400 uppercase tracking-wider px-1 md:px-2">
               状態
             </label>
@@ -1315,6 +1324,7 @@ const TaskDetailModal = ({
                 <button
                   key={s.id}
                   onClick={() => {
+                    if (s.id === "completed" && task.planning?.tutorProgress && tutorWorkflow(task).phases.length) return;
                     const now = Date.now();
                     updateLocalTask(task.id, {
                       status: s.id as any,
@@ -1337,13 +1347,14 @@ const TaskDetailModal = ({
                 </button>
               ))}
             </div>
-          </div>
+          </div>}
 
+          {!tutorExercise && tutorInstructions}
           {calculationInput}
           <fieldset disabled={calculationRunning} className="space-y-2 md:space-y-3 bg-white p-4 md:p-5 lg:p-6 rounded-2xl md:rounded-3xl border border-slate-200 shadow-sm">
             <label className="text-[10px] md:text-[11px] lg:text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1 md:gap-2">
               <Clock className="w-3 h-3 md:w-4 md:h-4 lg:w-5 lg:h-5" />{" "}
-              {isCalculationTask(task) ? "学習時間の記録（計算の計測中はお休み）" : "計測タイマー (不正防止対応)"}
+              {isCalculationTask(task) ? "学習時間の記録（計算の計測中はお休み）" : tutorInstructions ? "学習タイマー" : "計測タイマー (不正防止対応)"}
             </label>
             <StrictTimer
               task={task}
@@ -1355,6 +1366,7 @@ const TaskDetailModal = ({
               pauseAllOtherTasks={pauseAllOtherTasks}
             />
           </fieldset>
+          {tutorExercise && tutorInstructions}
 
           <div className="space-y-2 md:space-y-3">
             <label className="text-[10px] md:text-[11px] lg:text-xs font-bold text-slate-400 uppercase tracking-wider px-1 md:px-2">
@@ -2122,47 +2134,13 @@ const DailyView = ({
 
   const currentUnit = selectedUnit || unitsWithTasks[0];
   const visibleTasks = (tasks as Task[]).filter((task) => task.unit === currentUnit);
-  const nextTask = visibleTasks.find((task) => task.isRunning)
-    ?? visibleTasks.find((task) => task.status === "in_progress")
-    ?? visibleTasks.find((task) => task.status === "not_started");
-  const remainingTasks = visibleTasks.filter((task) => task.status !== "completed").length;
   const scopeTasks: Task[] = currentUnit ? visibleTasks : tasks;
   const runningCount = scopeTasks.filter(task => task.isRunning).length;
   const activeCount = scopeTasks.filter(task => task.status === "in_progress").length;
   const finishedCount = scopeTasks.filter(task => task.status === "completed").length;
 
-  const openNextTask = () => {
-    if (nextTask) {
-      setSelectedUnit(nextTask.unit);
-      setDetailTaskId(nextTask.id);
-    } else if (currentUnit) {
-      setSelectedUnit(currentUnit);
-      document.getElementById("design20-task-list")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    } else {
-      setAddModalOpen(true);
-    }
-  };
-
   return (
     <div className="design20-learning flex flex-col h-full">
-      <section className="design20-home-hero" aria-label="学習を始める">
-        <div className="design20-home-content">
-          <span className="design20-home-eyebrow">TODAY'S STUDY</span>
-          <h2>次の学習を始めよう</h2>
-          <p>{currentUnit ? `${currentUnit}のタスクから取り組もう。` : "学習する回を作成して、最初のタスクを始めよう。"}</p>
-          <div className="design20-next-action">
-            <span>{nextTask?.isRunning ? "計測中のタスク" : nextTask ? "次に開くタスク" : currentUnit ? "この回のタスク" : "学習を準備"}</span>
-            <strong>{nextTask ? nextTask.title : currentUnit ? "すべて完了・一覧を確認" : "学習する回がありません"}</strong>
-            {nextTask && <small>{SUBJECT_CONFIG[nextTask.subject].label} · {nextTask.isRunning ? "計測中" : nextTask.status === "in_progress" ? "取り組み中" : "未着手"}</small>}
-          </div>
-          <button type="button" onClick={openNextTask}>{nextTask ? "このタスクを開く" : currentUnit ? "タスク一覧を見る" : "学習する回を追加"}</button>
-        </div>
-        <div className="design20-home-stat" aria-label="選択中の回と全期間の進捗">
-          <span>{currentUnit ? "この回の残りタスク" : "登録されたタスク"}</span>
-          <strong>{currentUnit ? remainingTasks : (tasks as Task[]).length}<span className="design20-home-unit">件</span></strong>
-          <small>全期間のタスク完了率：{allStats.total.progress}%</small>
-        </div>
-      </section>
       <section className="design22-home-metrics" aria-label="タスクの進行状況">
         <div><span>学習中</span><strong>{runningCount}<small>件</small></strong></div>
         <div><span>取り組み中</span><strong>{activeCount}<small>件</small></strong></div>
@@ -3333,6 +3311,12 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   const [scheduleOpened, setScheduleOpened] = useState(false);
   const [activeTab, setActiveTab] = useState("daily");
   const planningActive = useCallback(() => isSampleMode || !!session?.active(), [isSampleMode, session]);
+  const learningSchedule = useLearningSchedule(db, FAMILY_ID, isSampleMode ? "sample" : user?.uid ?? "sample", isSampleMode, planningActive);
+  const [studyDay, setStudyDay] = useState(() => getJstDay(Date.now()));
+  useEffect(() => {
+    const timer = setInterval(() => setStudyDay(getJstDay(Date.now())), 30000);
+    return () => clearInterval(timer);
+  }, []);
   const [calculationRunning, setCalculationRunning] = useState(false);
   const [encoreStudySource, setEncoreStudySource] = useState<{ status: EncoreReadStatus; tasks: EncoreTask[] } | null>(null);
   const encoreGameSource = useEncoreGame(session, FAMILY_ID);
@@ -3350,6 +3334,9 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   const [isAddModalOpen, setAddModalOpen] = useState(false);
   const [selectedUnit, setSelectedUnit] = useState<string | null>(null);
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
+  const detailTask = tasks.find(task => task.id === detailTaskId);
+  const detailTutor = learningSchedule.plan?.items.find(item => item.taskId === detailTaskId)?.tutor;
+  const detailTutorPhase = detailTask && detailTutor && detailTask.status !== "completed" ? tutorWorkflow(detailTask).phases[0] : undefined;
   const detailMaterials = useMaterialBindings(db,FAMILY_ID,user?.uid??'sample',isSampleMode,planningActive,tasks.filter(t=>t.id===detailTaskId));
 
   const [confirmModalData, setConfirmModalData] = useState<{
@@ -3961,7 +3948,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
 
   const cycleStatus = (task: Task) => {
     if (task.status === "in_progress" && task.planning?.tutorProgress && tutorWorkflow(task).phases.length) {
-      window.alert("学習スケジュールで家庭教師の指示を確認し、残りの工程を終えてください。");
+      setDetailTaskId(task.id);
       return;
     }
     const now = Date.now();
@@ -3976,7 +3963,23 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
     syncTaskToCloud(task.id, { status: next, lastUpdatedAt: now });
   };
 
-  const saveHistoryRecord = async (task: Task) => {
+  const saveTutor: TutorSave = async (task, action) => {
+    const latest = tasksRef.current.find(item => item.id === task.id);
+    if (!planningActive() || !latest || latest.status === "completed") throw Error("課題を開き直してください。");
+    if (latest.isRunning || latest.currentDuration > 0) throw Error("タイマーの学習記録を先に保存してください。");
+    const at = Date.now();
+    const next = recordTutorAction(latest, planOf(latest), action, at);
+    if (!isSampleMode) {
+      const database = getSafeDb();
+      if (!database) throw Error("通信を確認して、もう一度記録してください。");
+      await saveTaskPlan(database, FAMILY_ID, latest.id, next.revision, next, planningActive, false, undefined, { action, at });
+    }
+    if (planningActive() && (tasksRef.current.find(item => item.id === task.id)?.planning?.revision ?? 0) <= next.revision) {
+      updateLocalTask(task.id, { planning: { ...next, revision: next.revision + 1 } });
+    }
+  };
+
+  const saveHistoryRecord = async (task: Task, keepDetail = false) => {
     const latest = tasksRef.current.find((item) => item.id === task.id);
     const snapshot = latest && getStudySessionId(latest) === getStudySessionId(task) ? latest : task;
     const current = { ...snapshot, sessionReviewFlags: Array.from(new Set([...(snapshot.sessionReviewFlags ?? []), ...(task.sessionReviewFlags ?? [])])) };
@@ -3989,7 +3992,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
     // STOPとhistory追加を分割しない。クラウド上の最新historyに一度だけ追加する。
     if (operation.capturedSeconds === 0) throw new StudySaveError("study-conflict");
     await syncTaskToCloud(task.id, { __studyOperation: operation }, true);
-    setDetailTaskId(null);
+    if (!keepDetail) setDetailTaskId(null);
   };
 
   const recoverStudyStop = async (operationId: string) => {
@@ -4658,8 +4661,12 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
         {taskSafetyError&&<p role="alert" className="p-3 text-red-700 bg-red-50">{taskSafetyError}</p>}
         {activeTab==='schedule'&&!isSampleMode&&<DeletedTasks tasks={deletedTasks} onRestore={restoreDeletedTask}/>}
         <StudyReview records={pendingReviews} onConfirm={confirmStudyTime} />
-        {scheduleOpened && <section hidden={activeTab !== "schedule"} aria-label="スケジュール画面" className="min-w-0"><StudyGantt key={`${user?.uid ?? "sample"}-${isSampleMode}`} tasks={tasks} db={session?.database ?? null} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} calculationAttempts={sampleCalculationAttempts} onTaskList={()=>setActiveTab("daily")} active={planningActive} onLocal={(id, updates) => { const latest = tasksRef.current.find(t => t.id === id); if (latest && (latest.planning?.revision ?? 0) <= updates.planning.revision) updateLocalTask(id, updates); }} onActual={(id, rangeId, actual) => { const latest = tasksRef.current.find(t => t.id === id); if (latest) updateLocalTask(id, { scheduleActuals: { ...latest.scheduleActuals, [rangeId]: actual } }); }} onOpen={id=>{setActiveTab("daily");setDetailTaskId(id);}} onCreated={task => setTasks(current => current.some(t => t.id === task.id) ? current : [...current, task])} /></section>}
+        {scheduleOpened && <section hidden={activeTab !== "schedule"} aria-label="スケジュール画面" className="min-w-0"><StudyGantt key={`${user?.uid ?? "sample"}-${isSampleMode}`} tasks={tasks} db={session?.database ?? null} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} schedule={learningSchedule} onTutorSave={saveTutor} calculationAttempts={sampleCalculationAttempts} onTaskList={()=>setActiveTab("daily")} active={planningActive} onLocal={(id, updates) => { const latest = tasksRef.current.find(t => t.id === id); if (latest && (latest.planning?.revision ?? 0) <= updates.planning.revision) updateLocalTask(id, updates); }} onActual={(id, rangeId, actual) => { const latest = tasksRef.current.find(t => t.id === id); if (latest) updateLocalTask(id, { scheduleActuals: { ...latest.scheduleActuals, [rangeId]: actual } }); }} onOpen={id=>{setActiveTab("daily");setDetailTaskId(id);}} onCreated={task => setTasks(current => current.some(t => t.id === task.id) ? current : [...current, task])} /></section>}
           <section hidden={activeTab !== "daily"} aria-label="学習トップ" className="min-w-0">
+          <TodayStudyPlan tasks={tasks} plan={learningSchedule.plan} today={studyDay}
+            capacity={learningSchedule.confirmedCapacities?.[studyDay] ?? (learningSchedule.plan?.confirmedCapacityDays?.includes(studyDay) ? learningSchedule.plan.capacities[studyDay] : undefined)}
+            loading={learningSchedule.loading} error={learningSchedule.error}
+            onOpen={setDetailTaskId} onSchedule={() => { setScheduleOpened(true); setActiveTab("schedule"); }} />
           <DailyView
             game={game}
             gachaState={gachaState}
@@ -4829,15 +4836,19 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
         onCreate={addUnitWithPresets}
       />
 
-      {detailTaskId && tasks.some(t=>t.id===detailTaskId) && (
+      {detailTaskId && detailTask && (
         <TaskDetailModal
           displayName={detailMaterials.tasks[0]&&bindingFamily(detailMaterials.tasks[0])?taskDisplayName(detailMaterials.tasks[0]):undefined}
           allTasks={tasks}
-          task={tasks.find((t: Task) => t.id === detailTaskId)!}
+          task={detailTask}
+          tutorExercise={detailTutorPhase === "exercise"}
+          tutorPhasePending={!!detailTutorPhase}
+          tutorInstructions={detailTutor && <TutorInstructions key={detailTaskId} task={detailTask} plan={detailTutor}
+            today={studyDay} day={studyDay} guided onSave={saveTutor} onContinue={() => setDetailTaskId(null)} />}
           onClose={() => setDetailTaskId(null)}
           updateLocalTask={updateLocalTask}
           syncTaskToCloud={syncTaskToCloud}
-          onSaveRecord={saveHistoryRecord}
+          onSaveRecord={(task: Task) => saveHistoryRecord(task, !!detailTutor)}
           calculationRunning={calculationRunning}
           calculationInput={(() => {
             const task = tasks.find(item => item.id === detailTaskId);

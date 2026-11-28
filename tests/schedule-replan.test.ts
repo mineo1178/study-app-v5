@@ -100,7 +100,8 @@ it('uses a future provisional slot and keeps all dates and capacities outside th
 
 it('estimates unknown workloads and preserves expired deadlines and live timers',()=>{
  const missing={...registered,id:'missing',planning:emptyPlan()};
- const overdue={...registered,id:'overdue',planning:{...registered.planning,deadline:'2026-11-11'}};
+ const overdue={...registered,id:'overdue',planning:{...registered.planning,deadline:'2026-11-11',
+  ranges:registered.planning.ranges.map(range=>({...range,id:'overdue-range'}))}};
  const protectedTask={...registered,id:'protected',isRunning:true};
  const other={...registered,id:'other',subject:'unknown'};
  const tasks=[registered,missing,overdue,protectedTask,other].map(task=>({task,createdAt:now-10,updatedAt:now-10}));
@@ -153,7 +154,7 @@ it('recovers after an upcoming test while still honoring separately confirmed fu
  const limited=tutorInput({...input,calendar:{...calendar,deadlines:[{
   ...DEFAULT_CALENDAR.deadlines[0],unit:registered.unit,day:today,
  }]}},rounds);
- expect(limited.options).toEqual([]);
+ expect(limited.placements).toEqual([{task:0,days:[]}]);
  expect(limited.diagnostics[0]).toMatchObject({reason:'overdue',pendingReason:'deadline-capacity',deadline:today});
 });
 
@@ -166,22 +167,52 @@ it('distinguishes indivisible phases from a shortage of minutes before a confirm
   availableMinutes:15,remaining:[{phase:'check',minutes:4}]});
 });
 
+it('keeps all 38 unplaced tasks with their original deadlines and assigns recovery on the next day',()=>{
+ const tasks=Array.from({length:38},(_,index)=>({
+  task:{...registered,id:'pending-'+index,planning:{...registered.planning,ranges:[]}},
+  createdAt:now-10,updatedAt:now-10,
+ }));
+ const input={current:null,previous:null,autoRevision:0,binding,today,observedAt:now,confirmedCapacities:{[today]:0},tasks};
+ const evaluation=tutorInput(input,rounds);
+ const candidate=validateTutorPlan(input,evaluation,evaluation.placements,'tutor-sync-v1',1,now)!;
+ const merged=mergeTutorSchedule({...input,...candidate,now,
+  source:{planId:'tutor-sync-v1',revision:1,baseVersion:null,digest:'a'.repeat(64)}});
+ expect(merged.plan?.items).toHaveLength(38);
+ expect(merged.plan?.items.every(item=>item.deadline===today&&item.tutor?.steps.length===0&&item.tutor.remaining?.length===4)).toBe(true);
+ const nextDay='2026-11-13';
+ const resumed=tutorInput({...input,current:merged.plan,previous:merged.state,today:nextDay},rounds);
+ expect(resumed.options).toHaveLength(38);
+ expect(resumed.placements.every(placement=>placement.days.every(day=>day>=nextDay))).toBe(true);
+ expect(resumed.placements.some(placement=>placement.days.length>0)).toBe(true);
+ expect(resumed.options.every(option=>option.recoveryDeadline===today&&option.item.deadline===today)).toBe(true);
+});
+
+it('puts an explicitly deferred exercise back in the plan without crediting completion',()=>{
+ const task={...registered,planning:{...emptyPlan(),tutorProgress:{deferredAt:now-20}}};
+ const input={current:null,previous:null,autoRevision:0,binding,today,observedAt:now,
+  confirmedCapacities:{[today]:90},tasks:[{task,createdAt:now-30,updatedAt:now-10}]};
+ const evaluation=tutorInput(input,rounds);
+ expect(evaluation.options[0].phaseEstimates[0].phase).toBe('exercise');
+ expect(evaluation.placements[0].days.every(day=>day>today)).toBe(true);
+ expect(evaluation.placements[0].days.length).toBeGreaterThan(0);
+});
+
 it('reevaluates pending rounds after useful changes and records CLI failure separately',async()=>{
  const root=await mkdtemp(join(tmpdir(),'schedule-reconsider-'));
  try{
   const initial={current:null,previous:null,autoRevision:0,tasks:[{task:registered,createdAt:now-10,updatedAt:now-10}],
    binding,today,confirmedCapacities:{[today]:0},observedAt:now};
-  const run=(input:typeof initial,changes=events)=>handleReplan({stateDir:root,root,events:changes,rounds,input,
-   available:tutorInput(input,rounds),executable:join(root,'nonexistent-tutor.exe'),stillCurrent:async()=>true});
+  const run=(input:typeof initial,changes=events,executable?:string)=>handleReplan({stateDir:root,root,events:changes,rounds,input,
+   available:tutorInput(input,rounds),executable,stillCurrent:async()=>true});
   const pending=await run(initial);
-  expect(pending?.status).toBe('no_safe_plan');
+  expect(pending?.status).toBe('requested');
   expect(await trackedReplanRounds(root,null,[])).toEqual(rounds);
   expect(await run({...initial,observedAt:now+10},[])).toEqual({...pending,duplicate:true});
   const withCapacity={...initial,confirmedCapacities:{[today]:20}};
-  const dispatch=await run(withCapacity,[]);
+  const dispatch=await run(withCapacity,[],join(root,'nonexistent-tutor.exe'));
   expect(dispatch?.status).toBe('cli_failed');
   expect(dispatch?.id).not.toBe(pending?.id);
-  expect(await run(withCapacity,[])).toEqual({...dispatch,duplicate:true});
+  expect(await run(withCapacity,[],join(root,'nonexistent-tutor.exe'))).toEqual({...dispatch,duplicate:true});
   expect(JSON.parse(await readFile(join(root,'requests',dispatch!.id+'.json'),'utf8'))).toMatchObject({cliStarted:false,placeable:1});
   expect(await readReady(root)).toBeNull();
  }finally{await rm(root,{recursive:true,force:true});}
