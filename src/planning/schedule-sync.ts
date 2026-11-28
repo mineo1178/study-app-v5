@@ -3,7 +3,7 @@ import {tutorWorkflow} from './tutor-workflow';
 import {workloadEvidence} from './workload';
 import {bookedScheduleMinutes} from './gantt-display';
 import {prepareScheduleFile} from './import-file';
-import type {PlanningTask} from './model';
+import {validDay,type PlanningTask} from './model';
 import {oldItem} from './official-schedule';
 import {AUTO_SCHEDULE_ID,type ScheduleSyncState,type SyncDecision,type SyncSource} from './schedule-sync-state';
 import {actualOf,canonical,materialKey,type LearningSchedule,type ScheduleItem} from './schedule';
@@ -25,6 +25,14 @@ const tutorDays=(item:ScheduleItem)=>item.tutor?.steps.map(step=>step.day)??[];
 const dates=(item:ScheduleItem)=>item.stages?.length?item.stages:item.ranges;
 const historicalSlots=(item:ScheduleItem)=>dates(item).filter(r=>r.day).map(r=>[r.day,r.minutes].join(':')).sort();
 
+export function tutorDeadlines(task:PlanningTask,current:LearningSchedule|null,item?:ScheduleItem,calendar=DEFAULT_CALENDAR){
+ const round=automaticDeadline(task.unit,calendar);
+ return [...new Set([task.planning?.deadline,item?.deadline,
+  ...current?.scope.filter(s=>s.unit===task.unit&&s.subjects.includes(task.subject as ScheduleItem['subject'])).map(s=>s.deadline)??[],
+  round.confirmed?round.day:null,
+ ].filter((day):day is string=>!!day&&validDay(day)))].sort();
+}
+
 function sameHistoricalSlots(old:ScheduleItem,proposed:ScheduleItem,today:string){
  return old.endDay===proposed.endDay&&old.deadline===proposed.deadline&&dates(old).every(r=>!r.day||r.day<today)
   &&canonical(old.tutor)===canonical(proposed.tutor)&&canonical(historicalSlots(old))===canonical(historicalSlots(proposed))&&canonical(old.baseline)===canonical(proposed.baseline);
@@ -44,7 +52,7 @@ export function tutorScheduleProtection(task:PlanningTask,item:ScheduleItem,old?
 }
 
 function heldReason(entry:SyncTask,item:ScheduleItem,old:ScheduleItem|undefined,input:SyncInput){
- const {task,createdAt,updatedAt}=entry,planning=task.planning;
+ const {task,createdAt,updatedAt}=entry;
  if(task.isRunning||(task.currentDuration??0)>0)return tutorScheduleProtection(task,item,old);
  if(task.status==='completed'&&!(item.tutor&&old?.tutor&&!item.tutor.steps.length))return '完了済み課題';
  const freshRegistration=createdAt>input.observedAt&&createdAt===updatedAt&&task.status==='not_started'&&!task.history.length&&!Object.keys(task.scheduleActuals??{}).length;
@@ -53,8 +61,10 @@ function heldReason(entry:SyncTask,item:ScheduleItem,old:ScheduleItem|undefined,
   const base=old??oldItem(task);
   if(canonical({...item,tutor:undefined})!==canonical({...base,tutor:undefined}))return '確定予定・範囲・期限・目標の元設定を保持';
   const state=tutorWorkflow(task);
-  const phases=item.tutor.steps.map(step=>step.phase).filter((phase,index,steps)=>index===0||steps[index-1]!==phase);
+  const phases=[...new Set([...item.tutor.steps,...item.tutor.remaining??[]].map(step=>step.phase))];
   if(phases.some((phase,index)=>phase!==state.phases[index])||!phases.length&&!old?.tutor||
+     item.tutor.remaining&&phases.length!==state.phases.length||
+     item.tutor.remaining?.some(step=>step.conditional!==(step.phase==='correction'&&state.count===null))||
      item.tutor.steps.some(step=>step.conditional!==(step.phase==='correction'&&state.count===null)||
        state.retryDay&&(step.phase==='review'||step.phase==='check')&&step.day<=state.retryDay)){
    return '演習・採点・直し・理解確認の最新状態と一致しない';
@@ -66,14 +76,14 @@ function heldReason(entry:SyncTask,item:ScheduleItem,old:ScheduleItem|undefined,
  if(!item.tutor&&old?.tutor)return '家庭教師の工程予定を保持';
  const protectedReason=item.tutor?'':tutorScheduleProtection(task,item,old);
  if(protectedReason)return protectedReason;
- const scoped=input.current?.scope.find(s=>s.unit===item.unit&&s.subjects.includes(item.subject))?.deadline;
- const round=automaticDeadline(item.unit,input.calendar??DEFAULT_CALENDAR);
- const roundDeadline=round.confirmed?round.day:null;
- const fixed=[planning?.deadline,old?.deadline,scoped,roundDeadline].filter(Boolean) as string[];
+ const fixed=tutorDeadlines(task,input.current,old,input.calendar);
  if(!item.tutor&&item.deadline&&fixed.some(d=>d!==item.deadline))return '確定期限と候補の期限が競合';
  const days=item.tutor?tutorDays(item):Object.keys(item.dailyWork);
  if(days.some(day=>day<input.today))return '候補に過去の予定日が含まれる';
- if([...days,...(!item.tutor&&item.endDay?[item.endDay]:[])].some(day=>[...fixed,item.deadline].some(deadline=>deadline&&day>deadline)))return '候補の予定が確定期限を超える';
+ const recovery=item.tutor?.recoveryDeadline;
+ if(recovery&&(recovery!==fixed[0]||recovery>=input.today||task.status==='completed'))return '回復予定の確定期限が一致しない';
+ const limits=[...fixed,item.deadline].filter(deadline=>deadline&&(!recovery||deadline>=input.today));
+ if([...days,...(!item.tutor&&item.endDay?[item.endDay]:[])].some(day=>limits.some(deadline=>deadline&&day>deadline)))return '候補の予定が確定期限を超える';
  if(!days.length&&!item.tutor)return '日付のない候補は未配置として保持';
  return '';
 }

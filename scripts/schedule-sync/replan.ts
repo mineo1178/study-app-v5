@@ -3,16 +3,16 @@ import {createHash} from 'node:crypto';
 import {mkdir,mkdtemp,readdir,readFile,rm,rmdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
-import {automaticDeadline,DEFAULT_CALENDAR,visibleEvents} from '../../src/planning/events';
+import {DEFAULT_CALENDAR,visibleEvents} from '../../src/planning/events';
 import {bookedScheduleMinutes} from '../../src/planning/gantt-display';
-import {addDays,validDay,type PlanningTask} from '../../src/planning/model';
+import {addDays,type PlanningTask} from '../../src/planning/model';
 import {replanCapacities} from '../../src/planning/schedule-capacity';
 export {replanCapacities} from '../../src/planning/schedule-capacity';
 import {oldItem} from '../../src/planning/official-schedule';
 import {canonical,materialKey,parseSchedule,type LearningSchedule,type ScheduleItem} from '../../src/planning/schedule';
-import {mergeTutorSchedule} from '../../src/planning/schedule-sync';
+import {mergeTutorSchedule,tutorDeadlines} from '../../src/planning/schedule-sync';
 import {workloadEvidence} from '../../src/planning/workload';
-import {tutorWorkflow,type TutorPhase,type TutorStep} from '../../src/planning/tutor-workflow';
+import {tutorWorkflow,type TutorEstimate,type TutorPhase,type TutorPlan,type TutorStep} from '../../src/planning/tutor-workflow';
 import {SUBJECTS} from '../../src/review/model';
 import {publishReady,writeJsonAtomic} from './manifest';
 
@@ -25,20 +25,13 @@ type Request={id:string;observedAt:string;events:ReplanEvent[];baseVersion:strin
 type MergeInput=Parameters<typeof mergeTutorSchedule>[0];
 type ReplanInput=Pick<MergeInput,'current'|'previous'|'autoRevision'|'tasks'|'binding'|'today'|'confirmedCapacities'|'observedAt'|'calendar'>;
 type Placement={task:number;days:string[]};
-type UnplacedReason='capacity'|'overdue'|'protected'|'other'|'placeable'|'retained';
+type CapacityReason='capacity'|'deadline-capacity'|'fragmentation';
+type UnplacedReason=CapacityReason|'overdue'|'protected'|'other'|'placeable'|'retained'|'partial';
 const digest=(value:unknown)=>createHash('sha256').update(canonical(value)).digest('hex');
-
-function deadlines(task:PlanningTask,current:LearningSchedule|null,item?:ScheduleItem,calendar=DEFAULT_CALENDAR){
- const round=automaticDeadline(task.unit,calendar);
- return [...new Set([task.planning?.deadline,item?.deadline,
-  ...current?.scope.filter(s=>s.unit===task.unit&&s.subjects.some(subject=>subject===task.subject)).map(s=>s.deadline)??[],
-  round.confirmed?round.day:null,
- ].filter((day):day is string=>!!day&&validDay(day)))].sort();
-}
 
 export function replanSnapshot(task:PlanningTask,current:LearningSchedule|null,item:ScheduleItem|undefined,today:string,calendar=DEFAULT_CALENDAR){
  const planning=task.planning;
- const deadline=deadlines(task,current,item,calendar)[0];
+ const deadline=tutorDeadlines(task,current,item,calendar)[0];
  return {progressDigest:digest({status:task.status,history:task.history.filter(h=>!h.operationCheck),actuals:task.scheduleActuals,
   tutor:planning?.tutorProgress,measurement:planning?.questionMeasurement,progress:planning?.wbs?.progress,
   ranges:planning?.ranges?.filter(r=>r.done||r.graded||r.corrected||r.actualDay||r.actualSeconds)
@@ -94,7 +87,7 @@ export async function trackedReplanRounds(stateDir:string,prior:PriorReport|null
 
 async function requestTutor(executable:string,data:unknown,onStart:()=>void){
  const prompt='Plan the learner’s dated steps from the provided verified workflow and capacity. Use only the input JSON and do not use tools. '
-  +'Priority: earliest deadlines and finish started tasks. Preserve exact stage order. A retryDay requires review and check after that day. '
+  +'Priority: earliest current deadlines, then overdue recovery and started tasks. Preserve step order and earliestDay. A retryDay requires review and check after that day. '
   +'available is minutes after protected bookings. seed is a feasible plan you may adopt or improve. Use dates no earlier than today. '
   +'Assign all listed steps exactly once, in order, within each task deadline and daily capacity. A task with zero remaining ranges releases its old reservation. '
   +'Return an object with a placements array. Each entry is {"task":0,"days":["YYYY-MM-DD"]}, one day per range in given order. Include a row with days:[] for a release.\n';
@@ -128,12 +121,33 @@ async function requestTutor(executable:string,data:unknown,onStart:()=>void){
  }
 }
 
-type PhaseEstimate=Omit<TutorStep,'day'>;
-type TutorOption={
- item:ScheduleItem;old?:ScheduleItem;deadline:string|null;retryDay:string|null;started:boolean;
- phaseEstimates:PhaseEstimate[];scope:string|null;steps:PhaseEstimate[];
- row:{taskId:string;unit:string;reason:UnplacedReason;workload:ReturnType<typeof workloadEvidence>};
+type TutorDiagnostic={
+ taskId:string;unit:string;reason:UnplacedReason;workload:ReturnType<typeof workloadEvidence>;
+ deadline:string|null;recoveryDeadline:string|null;neededMinutes:number;availableMinutes:number;
+ remaining:TutorEstimate[];pendingReason?:CapacityReason;
 };
+type TutorOption={
+ item:ScheduleItem;old?:ScheduleItem;deadline:string|null;recoveryDeadline:string|null;retryDay:string|null;started:boolean;
+ phaseEstimates:TutorEstimate[];scope:string|null;steps:TutorEstimate[];kept:TutorStep[];
+ row:TutorDiagnostic;
+};
+
+const minutesOf=(steps:readonly TutorEstimate[])=>steps.reduce((sum,step)=>sum+step.minutes,0);
+function retainedPrefix(option:TutorOption,today:string,booked:Record<string,number>,limits:Record<string,number>){
+ const old=option.old?.tutor;
+ if(!old||old.scope!==option.scope)return [];
+ const phases=[...new Set(old.steps.map(step=>step.phase))];
+ if(phases.some((phase,index)=>phase!==option.phaseEstimates[index]?.phase))return [];
+ for(const phase of phases){
+  const pinned=old.steps.filter(step=>step.phase===phase),target=option.phaseEstimates.find(step=>step.phase===phase)!;
+  const total=minutesOf(pinned);
+  if(total>target.minutes||phase!==phases.at(-1)&&total!==target.minutes||
+     pinned.some(step=>step.conditional!==target.conditional||step.day<today||option.deadline&&step.day>option.deadline||
+      option.retryDay&&(phase==='review'||phase==='check')&&step.day<=option.retryDay||
+      (booked[step.day]??0)>(limits[step.day]??0)))return [];
+ }
+ return old.steps;
+}
 
 function durations(task:PlanningTask,phase:TutorPhase,count:number|null,workload:ReturnType<typeof workloadEvidence>){
  const {scope,time}=workload;
@@ -156,29 +170,38 @@ function durations(task:PlanningTask,phase:TutorPhase,count:number|null,workload
 }
 
 function placePhases(option:TutorOption,free:Record<string,number>){
- const days=Object.keys(free).filter(day=>!option.deadline||day<=option.deadline);
- const steps:PhaseEstimate[]=[],placement:string[]=[];
+ const earliest=option.kept.at(-1)?.day;
+ const days=Object.keys(free).filter(day=>(!option.deadline||day<=option.deadline)&&(!earliest||day>=earliest));
+ const availableMinutes=days.reduce((sum,day)=>sum+Math.max(0,Math.floor(free[day])),0);
+ const remaining=option.phaseEstimates.map(phase=>({...phase,minutes:phase.minutes-minutesOf(option.kept.filter(step=>step.phase===phase.phase))}));
+ const neededMinutes=minutesOf(remaining);
+ const steps:TutorEstimate[]=[],placement:string[]=[];
  let index=0;
- for(const phase of option.phaseEstimates){
-  let remaining=phase.minutes;
-  while(remaining>0&&index<days.length&&steps.length<30){
+ for(const phase of remaining){
+  while(phase.minutes>0&&index<days.length&&steps.length+option.kept.length<30){
    const day=days[index];
    const allowed=!(option.retryDay&&(phase.phase==='review'||phase.phase==='check')&&day<=option.retryDay);
-   const open=free[day];
+   const open=Math.floor(free[day]);
    // Keep short indivisible steps together; longer exercise and corrections can span sessions.
-   if(!allowed||open<Math.min(remaining,phase.phase==='exercise'||phase.phase==='correction'?5:remaining)){
+   if(!allowed||open<Math.min(phase.minutes,phase.phase==='exercise'||phase.phase==='correction'?5:phase.minutes)){
     index++;
     continue;
    }
-   const minutes=Math.min(remaining,open);
+   const minutes=Math.min(phase.minutes,open);
    steps.push({...phase,minutes});
    placement.push(day);
    free[day]-=minutes;
-   remaining-=minutes;
+   phase.minutes-=minutes;
   }
-  if(remaining>0)break;
+  if(phase.minutes>0)break;
  }
- return {steps,placement};
+ return {steps,placement,remaining:remaining.filter(phase=>phase.minutes>0),availableMinutes,neededMinutes};
+}
+
+function planFor(option:TutorOption,days:string[]):TutorPlan{
+ const {scope,kept,steps,row,recoveryDeadline}=option;
+ return {scope,steps:[...kept,...steps.map((step,index)=>({...step,day:days[index]}))],
+  ...(row.remaining.length?{remaining:row.remaining}:{}),...(recoveryDeadline?{recoveryDeadline}:{})};
 }
 
 export function tutorInput(input:ReplanInput,rounds:string[]){
@@ -186,15 +209,17 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
  const adopted=new Map(current?.items.map(i=>[i.taskId,i]));
  const target=new Set(rounds),live=tasks.map(entry=>entry.task);
  const calendar=input.calendar??DEFAULT_CALENDAR;
- const diagnostics:TutorOption['row'][]=[];
+ const diagnostics:TutorDiagnostic[]=[];
  const candidates:TutorOption[]=[];
  const booked=bookedScheduleMinutes(live,adopted.values());
+ // One year is the schedule format's capacity-key limit. The published plan still records only used dates.
+ const limits=replanCapacities(today,current?.capacities??{},confirmedCapacities,366);
  for(const {task,updatedAt} of tasks){
   if(!target.has(task.unit))continue;
   const old=adopted.get(task.id),item=old??oldItem(task),state=tutorWorkflow(task);
-  if(task.status==='completed'&&!old?.tutor?.steps.length)continue;
+  if(task.status==='completed'&&!old?.tutor?.steps.length&&!old?.tutor?.remaining?.length)continue;
   const workload=workloadEvidence(task,item.ranges.length?item.ranges:oldItem(task).ranges,live,current);
-  const row:TutorOption['row']={taskId:task.id,unit:task.unit,reason:'capacity',workload};
+  const row:TutorDiagnostic={taskId:task.id,unit:task.unit,reason:'capacity',workload,deadline:null,recoveryDeadline:null,neededMinutes:0,availableMinutes:0,remaining:[]};
   diagnostics.push(row);
   if(task.isRunning||(task.currentDuration??0)>0){row.reason='protected';continue;}
   if(updatedAt>input.observedAt||!Object.hasOwn(SUBJECTS,task.subject)||item.materialId!==materialKey(task)){
@@ -204,32 +229,25 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
   const legacy=task.planning?.wbs?.startDay||task.planning?.wbs?.endDay||item.endDay||item.stages?.length||
    item.ranges.some(range=>range.day)||task.planning?.ranges.some(range=>range.day)||task.planning?.questionPlan?.confirmed;
   if(phases[0]==='exercise'&&legacy&&!old?.tutor){row.reason='protected';continue;}
-  const fixed=deadlines(task,current,item,calendar)[0]??null;
+  const fixed=tutorDeadlines(task,current,item,calendar);
+  const recoveryDeadline=phases.length&&fixed[0]&&fixed[0]<today?fixed[0]:null;
   const nextTest=visibleEvents(calendar).find(event=>event.day>today&&event.rounds.includes(task.unit)&&
    (event.kind==='karite'||event.kind==='placement'));
-  const deadline=[fixed,nextTest?addDays(nextTest.day,-1):null].filter((day):day is string=>day!==null).sort()[0]??null;
+  const deadline=[...fixed.filter(day=>day>=today),...(!recoveryDeadline&&nextTest?[addDays(nextTest.day,-1)]:[])].sort()[0]??null;
   const phaseEstimates=phases.map(phase=>({
    phase,minutes:durations(task,phase,state.count,workload),estimated:true,
    conditional:phase==='correction'&&state.count===null,
   }));
   const scope=workload.scope?.label.slice(0,200)??null;
-  if(fixed&&fixed<today&&!old?.tutor?.steps.length){row.reason='overdue';continue;}
-  if(!phases.length&&!old?.tutor?.steps.length)continue;
-  const oldSteps=old?.tutor?.steps??[];
-  const matching=oldSteps.length>0&&old?.tutor?.scope===scope&&
-   oldSteps.every(({day,phase})=>day>=today&&(!deadline||day<=deadline)&&
-    (!state.retryDay||phase!=='review'&&phase!=='check'||day>state.retryDay)&&
-    (booked[day]??0)<=(confirmedCapacities[day]??current?.capacities[day]??1440))&&
-   phaseEstimates.every(estimate=>oldSteps.filter(step=>step.phase===estimate.phase&&step.conditional===estimate.conditional)
-    .reduce((sum,step)=>sum+step.minutes,0)===estimate.minutes)&&
-   oldSteps.every(step=>phases.includes(step.phase));
-  if(matching){row.reason='retained';continue;}
-  candidates.push({item,old,deadline,retryDay:state.retryDay,started:phases[0]!=='exercise',phaseEstimates,scope,steps:[],row});
+  if(!phases.length&&!old?.tutor?.steps.length&&!old?.tutor?.remaining?.length){row.reason='retained';continue;}
+  Object.assign(row,{deadline,recoveryDeadline,neededMinutes:minutesOf(phaseEstimates),remaining:phaseEstimates});
+  const option:TutorOption={item,old,deadline,recoveryDeadline,retryDay:state.retryDay,started:phases[0]!=='exercise',phaseEstimates,scope,steps:[],kept:[],row};
+  option.kept=retainedPrefix(option,today,booked,limits);
+  candidates.push(option);
  }
- candidates.sort((a,b)=>(a.deadline??'9999').localeCompare(b.deadline??'9999')||
+ const priority=(option:TutorOption)=>option.deadline&&!option.recoveryDeadline?0:option.recoveryDeadline?1:2;
+ candidates.sort((a,b)=>priority(a)-priority(b)||(a.deadline??a.recoveryDeadline??'9999').localeCompare(b.deadline??b.recoveryDeadline??'9999')||
   Number(b.started)-Number(a.started)||a.item.taskId.localeCompare(b.item.taskId));
- // One year is the schedule format's capacity-key limit. Actual horizon ends at the last work placed.
- const limits=replanCapacities(today,current?.capacities??{},confirmedCapacities,366);
  const free=Object.fromEntries(Object.entries(limits).map(([day,limit])=>[day,limit-(booked[day]??0)]));
  const options:TutorOption[]=[],placements:Placement[]=[],selectedRounds=new Set<string>();
  let newItems=0;
@@ -238,34 +256,38 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
   if((!old&&(current?.items.length??0)+newItems>=100)||selectedRounds.size>=20&&!selectedRounds.has(item.unit)){
    row.reason='other';continue;
   }
-  const previous=old?.tutor?.steps??[];
+  const previous=option.kept.length?[]:old?.tutor?.steps??[];
   for(const slot of previous)if(Object.hasOwn(free,slot.day))free[slot.day]+=slot.minutes;
-  const {steps,placement}=placePhases(option,free);
-  if(!steps.length&&!previous.length)continue;
-  if(canonical(old?.tutor)===canonical({scope:option.scope,steps:steps.map((step,index)=>({...step,day:placement[index]}))})){
-   row.reason='retained';continue;
+  const {steps,placement,remaining,availableMinutes,neededMinutes}=placePhases(option,free);
+  Object.assign(row,{remaining,availableMinutes});
+  if(remaining.length)row.pendingReason=availableMinutes>=neededMinutes?'fragmentation':option.deadline?'deadline-capacity':'capacity';
+  row.reason=remaining.length?option.kept.length||steps.length?'partial':option.recoveryDeadline?'overdue':row.pendingReason!:'placeable';
+  if(!steps.length&&!old?.tutor)continue;
+  const next={...option,steps};
+  if(canonical(old?.tutor)===canonical(planFor(next,placement))){
+   if(!remaining.length)row.reason='retained';
+   continue;
   }
-  row.reason='placeable';
   selectedRounds.add(item.unit);
   if(!old)newItems++;
-  options.push({...option,steps});
+  options.push(next);
   placements.push({task:placements.length,days:placement});
  }
  const lastDay=placements.flatMap(placement=>placement.days).sort().at(-1)??today;
  const capacities=Object.fromEntries(Object.entries(limits).filter(([day])=>day<=lastDay));
  // Remove the replaced slots before validating the CLI's aggregate dates.
- const replacements=new Set(options.map(option=>option.item.taskId));
- const retained=[...adopted.values()].map(item=>replacements.has(item.taskId)?{...item,tutor:undefined}:item);
+ const replacements=new Map(options.map(option=>[option.item.taskId,option.kept]));
+ const retained=[...adopted.values()].map(item=>replacements.has(item.taskId)?{...item,tutor:{scope:null,steps:replacements.get(item.taskId)!}}:item);
  const reserved=bookedScheduleMinutes(live,retained);
  // A new tutor record copies previously saved task ranges, so those are already included above.
  const available=Object.fromEntries(Object.entries(capacities).map(([day,limit])=>[day,limit-(reserved[day]??0)]));
- const fingerprint=digest({version:4,rounds,base:current?[current.planId,current.revision]:null,
-  candidates:candidates.map(({item,deadline,retryDay,phaseEstimates,scope})=>({id:item.taskId,identity:[item.title,item.materialId],deadline,retryDay,phaseEstimates,scope})),
+ const fingerprint=digest({version:5,rounds,base:current?[current.planId,current.revision]:null,
+  candidates:candidates.map(({item,deadline,recoveryDeadline,retryDay,phaseEstimates,scope,kept})=>({id:item.taskId,identity:[item.title,item.materialId],deadline,recoveryDeadline,retryDay,phaseEstimates,scope,kept})),
   available,placements});
  return {capacities,options,placements,diagnostics,fingerprint,eligibleTasks:candidates.length,
   capacityDays:Object.values(capacities).filter(minutes=>minutes>0).length,
-  data:{today,available,seed:placements,tasks:options.map(({item,deadline,steps,retryDay},task)=>({
-   task,round:rounds.indexOf(item.unit),subject:item.subject,deadline,retryDay,
+  data:{today,available,seed:placements,tasks:options.map(({item,deadline,recoveryDeadline,steps,retryDay,kept},task)=>({
+   task,round:rounds.indexOf(item.unit),subject:item.subject,deadline,recoveryDeadline,retryDay,earliestDay:kept.at(-1)?.day??today,
    ranges:steps.map(({phase,minutes,conditional})=>({phase,minutes,conditional})),
   }))}};
 }
@@ -277,15 +299,14 @@ export function validateTutorPlan(input:ReplanInput,available:ReturnType<typeof 
  for(const row of answer){
   if(!row||!Number.isInteger(row.task)||!options[row.task]||selected.has(row.task)||Object.keys(row).length!==2)throw Error('家庭教師の課題番号が不正です。');
   selected.add(row.task);
-  const {item,deadline,steps,retryDay,scope}=options[row.task];
+  const option=options[row.task],{item,deadline,steps,retryDay,kept}=option;
   if(!Array.isArray(row.days)||row.days.length!==steps.length||row.days.some((day:unknown,index:number)=>
-   typeof day!=='string'||!Object.hasOwn(capacities,day)||deadline&&day>deadline||index>0&&day<row.days[index-1]||
+   typeof day!=='string'||!Object.hasOwn(capacities,day)||deadline&&day>deadline||day<(kept.at(-1)?.day??input.today)||index>0&&day<row.days[index-1]||
    retryDay&&(steps[index].phase==='review'||steps[index].phase==='check')&&day<=retryDay)){
    throw Error('家庭教師の工程順・確定期限または学習枠と一致しません。');
   }
-  const dated=steps.map((step,index)=>({...step,day:row.days[index] as string}));
-  for(const step of dated)used[step.day]=(used[step.day]??0)+step.minutes;
-  items.push({...item,tutor:{scope,steps:dated}});
+  for(const [index,step] of steps.entries())used[row.days[index]]=(used[row.days[index]]??0)+step.minutes;
+  items.push({...item,tutor:planFor(option,row.days)});
  }
  if(!items.length)return null;
  if(Object.entries(used).some(([day,minutes])=>minutes>available.data.available[day]))throw Error('家庭教師の予定が学習枠を超えています。');
@@ -325,7 +346,7 @@ export async function handleReplan(options:{stateDir:string;root:string;executab
  }
  if(!request.placeable){
   request.status='no_safe_plan';
-  request.reason=!request.eligibleTasks?'保護条件を満たす更新対象の学習工程がありません。':'期限内の空き枠に新しい工程を配置できません。';
+  request.reason=!request.eligibleTasks?'保護条件を満たす更新対象の学習工程がありません。':'空き枠・期限・工程順序を満たす新しい配置はありません。';
   await writeJsonAtomic(path,request);
   return {id,status:request.status};
  }

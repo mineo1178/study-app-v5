@@ -66,10 +66,12 @@ export function ScheduleGrid({recovery,tasks,plan,today,start,span,onStart,onSpa
   if(!steps.length)return [];
   const names=[...new Set(steps.map(step=>tutorPhaseNames[step.phase]))].join('・');
   const label=task?names:steps.length+'工程';
-  const detail=(task?taskDisplayTitle(task):row.label)+' '+day+' 家庭教師の予定 '+names;
-  return [<button type="button" key={day} className="sheet-run sheet-plan sheet-tutor" data-tutor-day={day}
+  const recovery=row.tasks.some(t=>plan?.items.find(item=>item.taskId===t.id)?.tutor?.recoveryDeadline&&
+   tutorStepsByTask.get(t.id)?.some(step=>step.day===day));
+  const detail=(task?taskDisplayTitle(task):row.label)+' '+day+' 家庭教師の予定 '+names+(recovery?'（期限後の回復）':'');
+  return [<button type="button" key={day} className={'sheet-run sheet-plan sheet-tutor'+(recovery?' sheet-tutor-recovery':'')} data-tutor-day={day}
    style={{left:`calc(${index} * var(--day-width) + 2px)`,width:'calc(var(--day-width) - 4px)'}}
-   title={detail} aria-label={detail} onClick={event=>{event.stopPropagation();if(task)onSelect(task.id,day);else toggle(row.key);}}>{label}</button>];
+   title={detail} aria-label={detail} onClick={event=>{event.stopPropagation();if(task)onSelect(task.id,day);else toggle(row.key);}}>{recovery?'回復 ':''}{label}</button>];
  });
  const alerts=learningAlerts(row.tasks,plan,calendar,today),warning=task&&alerts.rows[0]?deadlineLabel(alerts.rows[0]):null,candidate=task?catalogCandidateInfo(task):null;
  const roundDeadline=row.kind==='unit'?automaticDeadline(row.label,calendar,plan?.capacities):null,taskDue=alerts.rows.filter(r=>r.deadline.confirmed&&r.deadline.day).sort((a,b)=>a.deadline.day!.localeCompare(b.deadline.day!))[0];

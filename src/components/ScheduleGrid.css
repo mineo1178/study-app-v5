@@ -104,3 +104,4 @@
 .sheet-tutor-instructions input[type="number"]{width:6rem}
 .sheet-tutor-instructions input[name="questions"]{width:100%;box-sizing:border-box}
 .sheet-tutor-instructions button{margin:3px 4px 3px 0}
+.sheet-run.sheet-tutor-recovery{outline:1px solid #a55f14;outline-offset:0}

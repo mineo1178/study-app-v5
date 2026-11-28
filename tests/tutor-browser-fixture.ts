@@ -5,6 +5,7 @@ import { accountKey, canonical, parseSchedule } from '../src/planning/schedule';
 import { importSchedule, scheduleCapacityRef, scheduleRoot, scheduleSyncRef, type SchedulePointer } from '../src/planning/schedule-repository';
 import { mergeTutorSchedule } from '../src/planning/schedule-sync';
 import { getJstDay } from '../src/review/model';
+import { addDays } from '../src/planning/model';
 import { scheduleTask } from './schedule-fixture';
 
 const project = 'demo-study-hotfix';
@@ -27,16 +28,22 @@ export async function seedTutorBrowser() {
   const base: PlanningTask = { ...scheduleTask, unit: '第14回', materialName: '予習シリーズ', planning: emptyPlan() };
   const batch = writeBatch(db);
   const progress = {
-    new: undefined, perfect: undefined,
+    new: undefined, perfect: undefined, overdue: undefined, 'z-partial': undefined,
     wrong: { exerciseAt: now - 1000, assessment: { at: now, count: 2, questions: ['2(1)', '3②'] } },
     retry: { exerciseAt: now - 86400010, assessment: { at: now - 86400005, count: 0, questions: [] }, check: { at: now - 86400000, passed: false } },
   };
   for (const [key, tutorProgress] of Object.entries(progress)) {
     const id = 'tutor-fixture-' + key;
+    const title = { new: '初めての演習', perfect: '全問正解を確認', wrong: '誤答がある課題', retry: '確認を再挑戦',
+      overdue: '期限後に回復する課題', 'z-partial': '一部だけ入る課題' }[key];
+    const planning = { ...base.planning, deadline: key === 'overdue' ? addDays(day, -1) : day,
+      ...(tutorProgress ? { tutorProgress } : {}) };
+    if (key === 'z-partial') planning.ranges = [{ id: 'partial-scope', label: '確認済み範囲', minutes: 180, units: 5, day: '',
+      done: false, graded: false, corrected: false, actualDay: null, actualSeconds: null }];
     const task = {
-      ...base, id, title: { new: '初めての演習', perfect: '全問正解を確認', wrong: '誤答がある課題', retry: '確認を再挑戦' }[key],
+      ...base, id, title,
       status: tutorProgress ? 'in_progress' : 'not_started', currentDuration: 0, currentMemo: '', createdAt: new Date(now).toISOString(), lastUpdatedAt: now,
-      planning: { ...base.planning, deadline: day, ...(tutorProgress ? { tutorProgress } : {}) },
+      planning,
       history: key === 'wrong' ? [{ date: day, endAt: now, duration: 120 }] : [],
     };
     batch.set(doc(tasks, id), task);

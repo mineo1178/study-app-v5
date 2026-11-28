@@ -11,14 +11,19 @@ export const tutorPhaseNames = {
 } as const;
 
 export type TutorPhase = keyof typeof tutorPhaseNames;
-export type TutorStep = {
+export type TutorEstimate = {
   phase: TutorPhase;
-  day: string;
   minutes: number;
   estimated: boolean;
   conditional: boolean;
 };
-export type TutorPlan = { steps: TutorStep[]; scope: string | null };
+export type TutorStep = TutorEstimate & { day: string };
+export type TutorPlan = {
+  steps: TutorStep[];
+  scope: string | null;
+  remaining?: TutorEstimate[];
+  recoveryDeadline?: string;
+};
 type Assessment = { at: number; count: number; questions: string[] };
 export type TutorProgress = {
   exerciseAt?: number;

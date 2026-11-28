@@ -41,13 +41,22 @@ export function parseSchedule(raw:string):LearningSchedule {
   if(item.stages!==undefined&&(!Array.isArray(item.stages)||item.stages.length>30||item.stages.some(s=>!obj(s)||!keys(s,['phase','day','minutes','conditional'])||!['first_and_marking','correction','final_check'].includes(String(s.phase))||typeof s.day!=='string'||!validDay(s.day)||!num(s.minutes,1,1440)||typeof s.conditional!=='boolean')||new Set(item.stages.map(s=>s.phase+':'+s.day)).size!==item.stages.length||item.stages.some(s=>item.endDay!==null&&s.day>String(item.endDay))))throw new Error(where+'工程の形式・重複・終了日を確認してください。');
   if(item.tutor!==undefined){
    const tutor=item.tutor,phases=['exercise','grading','correction','review','check'];
-   if(!obj(tutor)||!keys(tutor,['scope','steps'])||!(tutor.scope===null||text(tutor.scope,200))||
-     !Array.isArray(tutor.steps)||tutor.steps.length>30||tutor.steps.some((step,index,steps)=>
-      !obj(step)||!keys(step,['phase','day','minutes','estimated','conditional'])||typeof step.phase!=='string'||
-      !Object.hasOwn(tutorPhaseNames,step.phase)||typeof step.day!=='string'||!validDay(step.day)||
-      !num(step.minutes,1,1440)||!Number.isInteger(step.minutes)||typeof step.estimated!=='boolean'||
-      typeof step.conditional!=='boolean'||step.conditional&&step.phase!=='correction'||
-      index>0&&(step.day<steps[index-1].day||phases.indexOf(step.phase)<phases.indexOf(steps[index-1].phase)))){
+   if(!obj(tutor))throw Error(where+'家庭教師の工程を確認してください。');
+   const {steps:dated,recoveryDeadline:recovery}=tutor;
+   const validEstimate=(step:unknown)=>obj(step)&&typeof step.phase==='string'&&Object.hasOwn(tutorPhaseNames,step.phase)&&
+    num(step.minutes,1,1440)&&Number.isInteger(step.minutes)&&typeof step.estimated==='boolean'&&
+    typeof step.conditional==='boolean'&&(!step.conditional||step.phase==='correction');
+   if(!keys(tutor,['scope','steps','remaining','recoveryDeadline'])||!(tutor.scope===null||text(tutor.scope,200))||
+     !Array.isArray(dated)||dated.length>30||dated.some((step,index,steps)=>
+      !obj(step)||!keys(step,['phase','day','minutes','estimated','conditional'])||!validEstimate(step)||
+      typeof step.day!=='string'||!validDay(step.day)||
+      index>0&&(step.day<steps[index-1].day||phases.indexOf(String(step.phase))<phases.indexOf(steps[index-1].phase)))||
+     recovery!==undefined&&(typeof recovery!=='string'||!validDay(recovery)||
+      dated.some(step=>step.day<=recovery))||
+     tutor.remaining!==undefined&&(!Array.isArray(tutor.remaining)||tutor.remaining.length>phases.length||
+      tutor.remaining.some((step,index,steps)=>!obj(step)||!keys(step,['phase','minutes','estimated','conditional'])||
+       !validEstimate(step)||(index>0?phases.indexOf(String(step.phase))<=phases.indexOf(steps[index-1].phase):
+        dated.length>0&&phases.indexOf(String(step.phase))<phases.indexOf(dated[dated.length-1].phase))))){
     throw Error(where+'家庭教師の工程・日付・目安時間を確認してください。');
    }
   }
