@@ -1,3 +1,4 @@
+import { tutorWorkflow } from "./planning/tutor-workflow";
 import {bindingFamily} from './planning/material-binding';
 import {useMaterialBindings} from './planning/use-material-bindings';
 import {taskDisplayName} from './planning/material-display';
@@ -185,7 +186,7 @@ if (hasFirebaseConfig) {
 // ==========================================
 
 const FAMILY_ID = "oomine-study-2026";
-const APP_VERSION = "v1.89.37";
+const APP_VERSION = "v1.89.38";
 
 // Firestore Path 固定（変更禁止）
 // 実DB構造:
@@ -3959,6 +3960,10 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   // ==========================================
 
   const cycleStatus = (task: Task) => {
+    if (task.status === "in_progress" && task.planning?.tutorProgress && tutorWorkflow(task).phases.length) {
+      window.alert("学習スケジュールで家庭教師の指示を確認し、残りの工程を終えてください。");
+      return;
+    }
     const now = Date.now();
     const next =
       task.status === "not_started"

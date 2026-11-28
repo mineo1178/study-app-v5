@@ -31,7 +31,7 @@ it('detects a new round and task, grading and correction changes, completion and
  expect(detectReplan([row],{snapshot:[row],newRounds:[row.unit],newlyRegistered:[row]},[],[])).toEqual(events);
 });
 
-it('publishes only verified ranges for a new round and leaves adoption to the next sync',async()=>{
+it('publishes dated stages for a new round and leaves synchronization to the next run',async()=>{
  const root=await mkdtemp(join(tmpdir(),'schedule-replan-'));
  try{
   const current=scheduleFixture();current.accountBinding=binding;
@@ -43,8 +43,8 @@ it('publishes only verified ranges for a new round and leaves adoption to the ne
   expect(available.data.available[today]).toBe(25);
   expect(()=>validateTutorPlan(input,available,[{task:0,days:['2026-11-13']}],current.planId,2,now)).toThrow('確定期限');
   const tooSmall={...input,confirmedCapacities:{[today]:30}};
-  expect(tutorInput(tooSmall,rounds).diagnostics.find(r=>r.taskId===registered.id)?.reason).toBe('capacity');
-  const plan=validateTutorPlan(input,available,[{task:0,days:[today]}],current.planId,2,now)!;
+  expect(tutorInput(tooSmall,rounds).options[0].steps).toEqual([{phase:'exercise',minutes:15,conditional:false,estimated:true}]);
+  const plan=validateTutorPlan(input,available,available.placements,current.planId,2,now)!;
   const candidate='02_candidates/verified.json';
   await mkdir(join(root,'02_candidates'));
   await writeJsonAtomic(join(root,candidate),plan.candidate);
@@ -85,30 +85,31 @@ it('uses a future provisional slot and keeps all dates and capacities outside th
  const input={current,previous:null,autoRevision:0,binding,today,observedAt:now,confirmedCapacities:{[today]:0},
   tasks:[scheduleTask,task].map(task=>({task,createdAt:now-10,updatedAt:now-10}))};
  const evaluation=tutorInput(input,rounds);
- expect(evaluation.placements).toEqual([{task:0,days:['2026-11-14']}]);
+ expect(evaluation.placements).toEqual([{task:0,days:['2026-11-13','2026-11-14','2026-11-14','2026-11-14','2026-11-14']}]);
  const validated=validateTutorPlan(input,evaluation,evaluation.placements,current.planId,2,now)!;
- expect(validated.candidate.capacities).toEqual({'2026-11-14':30});
+ expect(validated.candidate.capacities).toEqual({'2026-11-13':15,'2026-11-14':30});
  const applied=mergeTutorSchedule({...input,candidate:validated.candidate,targetRounds:validated.targetRounds,now,
   source:{planId:current.planId,revision:2,baseVersion:current.planId+'--r1',digest:'a'.repeat(64)}});
- expect(applied.plan?.capacities).toEqual({...current.capacities,'2026-11-14':30});
+ expect(applied.plan?.capacities).toEqual({...current.capacities,'2026-11-13':15,'2026-11-14':30});
  expect(applied.plan?.items[0]).toEqual(current.items[0]);
  expect(tutorInput({...input,current:{...current,revision:2}},rounds).fingerprint).not.toBe(evaluation.fingerprint);
  expect(tutorInput({...input,tasks:[input.tasks[0],{...input.tasks[1],task:{...task,planning:{...task.planning,deadline:today}}}]},rounds).fingerprint).not.toBe(evaluation.fingerprint);
  expect(tutorInput({...input,tasks:[input.tasks[0],{...input.tasks[1],task:{...task,planning:emptyPlan()}}]},rounds).fingerprint).not.toBe(evaluation.fingerprint);
 });
 
-it('classifies missing work, expired deadlines and protection before calculating capacity',()=>{
+it('estimates unknown workloads and preserves expired deadlines and live timers',()=>{
  const missing={...registered,id:'missing',planning:emptyPlan()};
  const overdue={...registered,id:'overdue',planning:{...registered.planning,deadline:'2026-11-11'}};
- const protectedTask={...registered,id:'protected',planning:{...registered.planning,ranges:registered.planning.ranges.map(r=>({...r,graded:true}))}};
+ const protectedTask={...registered,id:'protected',isRunning:true};
  const other={...registered,id:'other',subject:'unknown'};
  const tasks=[registered,missing,overdue,protectedTask,other].map(task=>({task,createdAt:now-10,updatedAt:now-10}));
  const evaluation=tutorInput({current:null,previous:null,autoRevision:0,tasks,binding,today,observedAt:now,confirmedCapacities:{[today]:0}},rounds);
  expect(Object.fromEntries(evaluation.diagnostics.map(({taskId,reason})=>[taskId,reason]))).toEqual({
-  [registered.id]:'capacity',missing:'missing_work',overdue:'overdue',protected:'protected',other:'other',
+  [registered.id]:'capacity',missing:'placeable',overdue:'overdue',protected:'protected',other:'other',
  });
- expect(evaluation.eligibleTasks).toBe(1);
- expect(evaluation.placements).toEqual([]);
+ expect(evaluation.eligibleTasks).toBe(2);
+ expect(evaluation.options[0].scope).toBeNull();
+ expect(evaluation.options[0].steps[0]).toMatchObject({phase:'exercise',estimated:true});
 });
 
 it('reevaluates pending rounds after useful changes and records CLI failure separately',async()=>{

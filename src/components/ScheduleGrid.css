@@ -95,3 +95,12 @@
 .sheet-preview-summary summary{cursor:pointer}
 .sheet-unplaced{margin:4px 0;max-height:180px;overflow:auto;padding:0;list-style:none}
 .sheet-unplaced button,.sheet-next-preview{min-height:30px;color:#224b88;text-align:left;text-decoration:underline}
+
+.sheet-run.sheet-tutor{top:5px;height:17px;overflow:hidden;color:#102d51;background:#a8cbf5;font-size:10px;font-weight:700;line-height:17px;white-space:nowrap;text-overflow:ellipsis}
+.sheet-tutor-instructions{border:1px solid #a8c4e8;border-radius:8px;background:#f4f8ff;padding:12px;margin:12px 0}
+.sheet-tutor-instructions h4{margin:0 0 8px;color:#18477a}
+.sheet-tutor-instructions ul{margin:8px 0;padding-left:1.25rem}
+.sheet-tutor-instructions form{display:grid;gap:7px;margin:8px 0}
+.sheet-tutor-instructions input[type="number"]{width:6rem}
+.sheet-tutor-instructions input[name="questions"]{width:100%;box-sizing:border-box}
+.sheet-tutor-instructions button{margin:3px 4px 3px 0}

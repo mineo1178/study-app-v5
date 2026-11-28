@@ -2,12 +2,13 @@ import {validateQuestionPlan,readyScope,type QuestionPlan} from './question-prog
 import { oldItem,reconciliationErrors } from './official-schedule';
 import { parseProposalImport, type ProposalImport } from './official-schema';
 import {AUTO_SCHEDULE_ID,isSyncProvenance,type ScheduleSyncProvenance} from './schedule-sync-state';
+import { tutorPhaseNames, type TutorPlan } from './tutor-workflow';
 import type { PlanningTask } from './model';
 import { difference, validDay } from './model';
 import { SUBJECTS, type Subject } from '../review/model';
 export type ScheduleRange = { id: string; label: string; units: number; minutes: number; day: string | null };
 export type ScheduleStage={phase:'first_and_marking'|'correction'|'final_check';day:string;minutes:number;conditional:boolean};
-export type ScheduleItem = { questionPlan?:QuestionPlan;questionGoalCandidate?:QuestionPlan; stages?:ScheduleStage[]; taskId: string; unit: string; subject: Subject; category: string; materialName: string; materialId: string; title: string; endDay: string | null; deadline: string | null; ranges: ScheduleRange[]; dailyWork: Record<string,{units:number;minutes:number}>; baseline: { basisStatus?:'unmeasured'|'measured_work'; id:string; targetDay:string|null; daily:Record<string,number>; evidence:{provisional:boolean;historyCount:number;estimatedMinutes:number|null;method:string;conditions:string[];manualAdjustmentMinutes:number|null;historyRefs?:string[]} } };
+export type ScheduleItem = { tutor?:TutorPlan; questionPlan?:QuestionPlan;questionGoalCandidate?:QuestionPlan; stages?:ScheduleStage[]; taskId: string; unit: string; subject: Subject; category: string; materialName: string; materialId: string; title: string; endDay: string | null; deadline: string | null; ranges: ScheduleRange[]; dailyWork: Record<string,{units:number;minutes:number}>; baseline: { basisStatus?:'unmeasured'|'measured_work'; id:string; targetDay:string|null; daily:Record<string,number>; evidence:{provisional:boolean;historyCount:number;estimatedMinutes:number|null;method:string;conditions:string[];manualAdjustmentMinutes:number|null;historyRefs?:string[]} } };
 export type LearningSchedule = { sync?:ScheduleSyncProvenance; baseVersion?:string|null; proposalImport?:ProposalImport; schemaVersion:'learning-schedule/1'; planId:string; revision:number; generatedAt:string; accountBinding:string|null; provisional:boolean; notes:string[]; gaps:string[]; scope:{unit:string;subjects:Subject[];deadline:string|null}[]; capacities:Record<string,number>; confirmedCapacityDays?:string[]; items:ScheduleItem[] };
 export type ScheduleActual = { done:boolean; graded:boolean; corrected:boolean; actualDay:string|null; recordedAt:number; label:string; units:number };
 const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -35,9 +36,21 @@ export function parseSchedule(raw:string):LearningSchedule {
  const taskIds=new Set<string>(),rangeIds=new Set<string>();
  for(const [index,item]of p.items.entries()){
   const where='課題'+(index+1)+'：';
-  if(!obj(item)||!keys(item,['taskId','unit','subject','category','materialName','materialId','title','endDay','deadline','ranges','dailyWork','baseline','stages','questionPlan','questionGoalCandidate'])||!text(item.taskId,200)||item.taskId.includes('/')||![item.unit,item.category,item.materialName,item.materialId,item.title].every(v=>text(v,200))||typeof item.subject!=='string'||!Object.hasOwn(SUBJECTS,item.subject)||!day(item.endDay)||!day(item.deadline)||!Array.isArray(item.ranges)||item.ranges.length>30||!obj(item.dailyWork)||!obj(item.baseline))throw new Error(where+'taskId・教材・日付・範囲を確認してください。');
+  if(!obj(item)||!keys(item,['taskId','unit','subject','category','materialName','materialId','title','endDay','deadline','ranges','dailyWork','baseline','stages','questionPlan','questionGoalCandidate','tutor'])||!text(item.taskId,200)||item.taskId.includes('/')||![item.unit,item.category,item.materialName,item.materialId,item.title].every(v=>text(v,200))||typeof item.subject!=='string'||!Object.hasOwn(SUBJECTS,item.subject)||!day(item.endDay)||!day(item.deadline)||!Array.isArray(item.ranges)||item.ranges.length>30||!obj(item.dailyWork)||!obj(item.baseline))throw new Error(where+'taskId・教材・日付・範囲を確認してください。');
   if(item.questionPlan!==undefined)validateQuestionPlan(item.questionPlan as QuestionPlan);if(item.questionGoalCandidate!==undefined)validateQuestionPlan(item.questionGoalCandidate as QuestionPlan);
   if(item.stages!==undefined&&(!Array.isArray(item.stages)||item.stages.length>30||item.stages.some(s=>!obj(s)||!keys(s,['phase','day','minutes','conditional'])||!['first_and_marking','correction','final_check'].includes(String(s.phase))||typeof s.day!=='string'||!validDay(s.day)||!num(s.minutes,1,1440)||typeof s.conditional!=='boolean')||new Set(item.stages.map(s=>s.phase+':'+s.day)).size!==item.stages.length||item.stages.some(s=>item.endDay!==null&&s.day>String(item.endDay))))throw new Error(where+'工程の形式・重複・終了日を確認してください。');
+  if(item.tutor!==undefined){
+   const tutor=item.tutor,phases=['exercise','grading','correction','review','check'];
+   if(!obj(tutor)||!keys(tutor,['scope','steps'])||!(tutor.scope===null||text(tutor.scope,200))||
+     !Array.isArray(tutor.steps)||tutor.steps.length>30||tutor.steps.some((step,index,steps)=>
+      !obj(step)||!keys(step,['phase','day','minutes','estimated','conditional'])||typeof step.phase!=='string'||
+      !Object.hasOwn(tutorPhaseNames,step.phase)||typeof step.day!=='string'||!validDay(step.day)||
+      !num(step.minutes,1,1440)||!Number.isInteger(step.minutes)||typeof step.estimated!=='boolean'||
+      typeof step.conditional!=='boolean'||step.conditional&&step.phase!=='correction'||
+      index>0&&(step.day<steps[index-1].day||phases.indexOf(step.phase)<phases.indexOf(steps[index-1].phase)))){
+    throw Error(where+'家庭教師の工程・日付・目安時間を確認してください。');
+   }
+  }
   if(taskIds.has(item.taskId))throw new Error(where+'同じtaskIdが重複しています。分割範囲は1課題へまとめてください。');taskIds.add(item.taskId);
   if(!p.scope.some(s=>obj(s)&&s.unit===item.unit&&Array.isArray(s.subjects)&&s.subjects.includes(item.subject)))throw new Error(where+'対象の回・教科に含まれていません。');
   const work:Record<string,{units:number;minutes:number}>={};
@@ -83,8 +96,8 @@ export function scheduleMergeErrors(next:LearningSchedule,tasks:PlanningTask[],c
  }
  for(const id of applied){
   const item=fresh.get(id),task=tasks.find(t=>t.id===id);
-  if(!item||!task||task.status==='completed'||task.isRunning||(task.currentDuration??0)>0||
-     item.stages?.length||!Object.keys(item.dailyWork).length||
+  if(!item||!task||task.status==='completed'&&(!item.tutor||item.tutor.steps.length>0)||task.isRunning||(task.currentDuration??0)>0||
+     item.stages?.length&&!item.tutor||!item.tutor&&!Object.keys(item.dailyWork).length||
      canonical(item.baseline)!==canonical(old.get(id)?.baseline??oldItem(task).baseline)){
    errors.push(id+'：同期対象の課題と固定目標を確認してください。');
   }
@@ -95,7 +108,7 @@ export function scheduleMergeErrors(next:LearningSchedule,tasks:PlanningTask[],c
  }
  // Historical approved stages remain byte-for-byte identical. They must not be
  // re-evaluated as new work for tasks completed since the old plan was adopted.
- const checked={...next,proposalImport:undefined,items:next.items.map(i=>applied.has(i.taskId)?i:{...i,stages:undefined})};
+ const checked={...next,proposalImport:undefined,items:next.items.map(i=>applied.has(i.taskId)&&!i.tutor?i:{...i,stages:undefined})};
  const officialErrors=next.proposalImport?reconciliationErrors(next.proposalImport,tasks,binding):[];
  return [...errors,...officialErrors,...scheduleErrors(checked,tasks,binding),...stageImportConflicts(next,current)];
 }

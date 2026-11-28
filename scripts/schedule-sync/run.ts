@@ -3,6 +3,7 @@ import {mkdir,readFile} from 'node:fs/promises';
 import {isAbsolute,resolve} from 'node:path';
 import {deleteApp,initializeApp} from 'firebase/app';
 import {collection,doc,getDocFromServer,getDocsFromServer,getFirestore,terminate,type Firestore} from 'firebase/firestore';
+import {DEFAULT_CALENDAR,parseEventCalendar} from '../../src/planning/events';
 import {validDay,type PlanningTask} from '../../src/planning/model';
 import {getJstDay} from '../../src/review/model';
 import {accountKey,canonical,parseSchedule,scheduleDigest} from '../../src/planning/schedule';
@@ -13,7 +14,7 @@ import {openScheduleAuth} from './auth';
 import {publishReady,readReady,writeJsonAtomic} from './manifest';
 import {detectReplan,handleReplan,replanSnapshot,trackedReplanRounds,tutorInput,type PriorReport} from './replan';
 
-type Config={project:string;family:string;uid:string;apiKey:string;integrationRoot:string};
+type Config={project:string;family:string;uid:string;apiKey:string;integrationRoot:string;calendarFile?:string};
 type TaskStamp={name:string;createTime:string;updateTime:string;fields?:{_writeVersion?:{integerValue?:string}}};
 type LiveTask=PlanningTask&{_writeVersion?:number;_deletion?:unknown};
 const bindingPart=(v:unknown)=>typeof v==='string'&&/^[\w-]{1,128}$/.test(v);
@@ -66,6 +67,10 @@ function confirmedCapacities(raw:unknown){
  return out;
 }
 
+async function readCalendar(config:Config){
+ return config.calendarFile?parseEventCalendar((await readFile(config.calendarFile,'utf8')).replace(/^\uFEFF/,'')):DEFAULT_CALENDAR;
+}
+
 async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:string){
  const app=initializeApp({apiKey:config.apiKey,projectId:config.project},'study-schedule-sync');
  const db=getFirestore(app);
@@ -95,6 +100,7 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
   const now=Date.now(),today=getJstDay(now);
   const [rows,stamps]=await Promise.all([activeTasks(db,family),taskStamps(config,await user.getIdToken())]);
   const tasks=recordedTasks(rows,stamps),rawTasks=new Map(rows.map(r=>[r.id,r.raw]));
+  const calendar=await readCalendar(config);
   const apply=mode==='apply';
   const fence:ScheduleSyncFence={
    pointer:pointer??null,previous,next:{
@@ -111,7 +117,7 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
    ready=await readReady(config.integrationRoot,now);
    if(ready){
     result=mergeTutorSchedule({...ready,current,previous,tasks,binding:owner.binding,now,today,
-     confirmedCapacities:confirmedCapacities(capacity.data()?.capacities),autoRevision:Number(ledger.data()?.revision??0),
+     calendar,confirmedCapacities:confirmedCapacities(capacity.data()?.capacities),autoRevision:Number(ledger.data()?.revision??0),
      targetRounds:ready.manifest.rounds});
    }
   }catch(error){
@@ -120,7 +126,7 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
   }
   const currentItems=new Map(current?.items.map(item=>[item.taskId,item]));
   const snapshot=tasks.map(({task,createdAt,updatedAt})=>({taskId:task.id,unit:task.unit,subject:task.subject,category:task.category,materialName:task.materialName,title:task.title,status:task.status,createdAt,updatedAt,
-   ...replanSnapshot(task,current,currentItems.get(task.id),today)}));
+   ...replanSnapshot(task,current,currentItems.get(task.id),today,calendar)}));
   const reportPath=resolve(stateDir,'LATEST_DIFF.json');
   const priorReport=await localJson<PriorReport&{source?:{sha256:string}}>(reportPath);
   const oldSnapshots=new Map(priorReport?.snapshot?.map(r=>[r.taskId,r]));
@@ -157,21 +163,22 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
     mergedPointer=updatedPointer??null;
    }else if(!result.plan&&apply&&await saveScheduleSyncState(db,family,owner,fence))productionWrites=1;
   }else if(apply&&!manifestError&&!previous&&await saveScheduleSyncState(db,family,owner,fence))productionWrites=1;
-  const replanRounds=await trackedReplanRounds(stateDir,priorReport,replanEvents);
+  const tracked=await trackedReplanRounds(stateDir,priorReport,replanEvents);
+  const replanRounds=[...new Set([...tracked,...tasks.map(({task})=>task.unit)])].sort();
   const replanInput={current:productionWrites===4?result!.plan:current,previous:result?.state??previous,
-    tasks,binding:owner.binding,today,observedAt:now,confirmedCapacities:confirmedCapacities(capacity.data()?.capacities),
+    tasks,calendar,binding:owner.binding,today,observedAt:now,confirmedCapacities:confirmedCapacities(capacity.data()?.capacities),
     autoRevision:Math.max(Number(ledger.data()?.revision??0),productionWrites===4?result?.plan?.revision??0:0)};
   const evaluation=tutorInput(replanInput,replanRounds);
   const request=apply?await handleReplan({root:config.integrationRoot,stateDir,executable:tutorCli,events:replanEvents,
    rounds:replanRounds,source:ready?.source,input:replanInput,available:evaluation,
    stillCurrent:async()=>{
-    const [freshHead,freshCapacity,freshStamps,latestReady]=await Promise.all([
+    const [freshHead,freshCapacity,freshStamps,latestReady,freshCalendar]=await Promise.all([
      getDocFromServer(root),getDocFromServer(scheduleCapacityRef(db,family,uid)),
-     taskStamps(config,await user.getIdToken()),readReady(config.integrationRoot),
+     taskStamps(config,await user.getIdToken()),readReady(config.integrationRoot),readCalendar(config),
     ]);
     return getJstDay(Date.now())===today&&canonical(freshHead.data()??null)===canonical(mergedPointer)&&
      canonical(freshCapacity.data())===canonical(capacity.data())&&canonical(latestReady?.manifest)===canonical(ready?.manifest)&&
-     hash([...freshStamps].sort())===hash([...stamps].sort());
+     hash([...freshStamps].sort())===hash([...stamps].sort())&&canonical(calendar)===canonical(freshCalendar);
    },
   }):null;
   const replanRequest=request?.duplicate?null:request;
@@ -210,7 +217,7 @@ async function main(){
  }
  const config=await localJson<Config>(path);
  if(!config||config.project!=='study-app-v5'||!bindingPart(config.family)||!bindingPart(config.uid)||
-    !/^AIza[\w-]{30,}$/.test(config.apiKey)||!isAbsolute(config.integrationRoot)){
+    !/^AIza[\w-]{30,}$/.test(config.apiKey)||!isAbsolute(config.integrationRoot)||config.calendarFile!==undefined&&(typeof config.calendarFile!=='string'||!isAbsolute(config.calendarFile))){
   throw Error('本番project・対象家族・既存利用者の同期設定を確認してください。');
  }
  const stateDir=resolve(config.integrationRoot,'04_private','schedule-sync');

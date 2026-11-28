@@ -1,0 +1,90 @@
+import { collection, doc, getDocFromServer, getDocsFromServer, getFirestore, setDoc, writeBatch } from 'firebase/firestore';
+import { auth } from './timer-client';
+import { emptyPlan, type PlanningTask } from '../src/planning/model';
+import { accountKey, canonical, parseSchedule } from '../src/planning/schedule';
+import { importSchedule, scheduleCapacityRef, scheduleRoot, scheduleSyncRef, type SchedulePointer } from '../src/planning/schedule-repository';
+import { mergeTutorSchedule } from '../src/planning/schedule-sync';
+import { getJstDay } from '../src/review/model';
+import { scheduleTask } from './schedule-fixture';
+
+const project = 'demo-study-hotfix';
+const family = 'hotfix-study-family';
+
+function context() {
+  if (auth.app.options.projectId !== project || !auth.currentUser || location.hostname !== '127.0.0.1') {
+    throw Error('Signed-in local emulator required.');
+  }
+  const uid = auth.currentUser.uid;
+  const db = getFirestore(auth.app);
+  return { db, uid, tasks: collection(db, 'families', family, 'tasks') };
+}
+
+export async function seedTutorBrowser() {
+  const { db, uid, tasks } = context();
+  if (!(await getDocsFromServer(tasks)).empty) throw Error('Fresh emulator required.');
+  const day = getJstDay(Date.now());
+  const now = Date.now() - 10000;
+  const base: PlanningTask = { ...scheduleTask, unit: '第14回', materialName: '予習シリーズ', planning: emptyPlan() };
+  const batch = writeBatch(db);
+  const progress = {
+    new: undefined, perfect: undefined,
+    wrong: { exerciseAt: now - 1000, assessment: { at: now, count: 2, questions: ['2(1)', '3②'] } },
+    retry: { exerciseAt: now - 86400010, assessment: { at: now - 86400005, count: 0, questions: [] }, check: { at: now - 86400000, passed: false } },
+  };
+  for (const [key, tutorProgress] of Object.entries(progress)) {
+    const id = 'tutor-fixture-' + key;
+    const task = {
+      ...base, id, title: { new: '初めての演習', perfect: '全問正解を確認', wrong: '誤答がある課題', retry: '確認を再挑戦' }[key],
+      status: tutorProgress ? 'in_progress' : 'not_started', currentDuration: 0, currentMemo: '', createdAt: new Date(now).toISOString(), lastUpdatedAt: now,
+      planning: { ...base.planning, deadline: day, ...(tutorProgress ? { tutorProgress } : {}) },
+      history: key === 'wrong' ? [{ date: day, endAt: now, duration: 120 }] : [],
+    };
+    batch.set(doc(tasks, id), task);
+  }
+  await batch.commit();
+  await setDoc(scheduleCapacityRef(db, family, uid), { schemaVersion: 1, capacities: { [day]: 120 } });
+}
+
+export async function tutorSnapshot() {
+  const { db, uid, tasks } = context();
+  const root = scheduleRoot(db, family, uid);
+  const [parents, status, capacity, entries] = await Promise.all([
+    getDocFromServer(root), getDocFromServer(scheduleSyncRef(db, family, uid)),
+    getDocFromServer(scheduleCapacityRef(db, family, uid)), getDocsFromServer(tasks),
+  ]);
+  const pointer = (parents.data() ?? null) as SchedulePointer | null;
+  const current = pointer ? parseSchedule(JSON.stringify((await getDocFromServer(doc(root, 'plans', pointer.versionId))).data()!.plan)) : null;
+  const observedAt = Date.now();
+  return {
+    current, previous: status.data() ?? null, autoRevision: current?.revision ?? 0, pointer,
+    today: getJstDay(observedAt), observedAt, binding: await accountKey(project, family, uid),
+    confirmedCapacities: capacity.data()?.capacities ?? {}, capacity: capacity.data() ?? null,
+    records: Object.fromEntries(entries.docs.map(entry => [entry.id, entry.data()])),
+    tasks: entries.docs.map(entry => {
+      const task = { ...entry.data(), id: entry.id } as PlanningTask & { createdAt: string; lastUpdatedAt: number };
+      const progress = task.planning?.tutorProgress;
+      return { task, createdAt: Date.parse(task.createdAt), updatedAt: Math.max(task.lastUpdatedAt, progress?.exerciseAt ?? 0,
+        progress?.assessment?.at ?? 0, progress?.correctedAt ?? 0, progress?.check?.at ?? 0, progress?.reviewedAt ?? 0) };
+    }),
+  };
+}
+
+export async function applyTutorCandidate(ready: {
+  candidate: Parameters<typeof mergeTutorSchedule>[0]['candidate'];
+  source: Parameters<typeof mergeTutorSchedule>[0]['source'];
+  observedAt: number;
+  manifest: { rounds: string[] };
+}) {
+  const { db, uid } = context();
+  const snapshot = await tutorSnapshot();
+  const { current, binding, tasks, confirmedCapacities, today, autoRevision } = snapshot;
+  const previous = snapshot.previous as Parameters<typeof mergeTutorSchedule>[0]['previous'];
+  const result = mergeTutorSchedule({ ...ready, current, previous, binding, tasks, confirmedCapacities, today,
+    autoRevision, now: Date.now(), targetRounds: ready.manifest.rounds });
+  if (!result.plan) throw Error('Candidate did not merge: ' + JSON.stringify(result.classifications));
+  await importSchedule(db, family, { uid, binding, active: () => true }, result.plan, {
+    pointer: snapshot.pointer, previous, next: result.state, capacities: snapshot.capacity,
+    taskDigests: new Map(result.plan.items.map(item => [item.taskId, canonical(snapshot.records[item.taskId])])),
+  });
+  return result.changed.map(item => item.taskId);
+}

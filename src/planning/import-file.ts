@@ -61,7 +61,7 @@ export function prepareScheduleFile(raw:string,tasks:PlanningTask[],current:Lear
  if(native){
   plan=parseSchedule(raw);
   if(!plan.accountBinding||plan.accountBinding!==binding)throw Error('計画のアカウント識別子が現在の認証アカウントと一致しません。');
-  if(plan.sync&&!autoSync)throw Error('自動同期で適用した計画は再取込できません。');
+  if((plan.sync||plan.items.some(item=>item.tutor))&&!autoSync)throw Error('自動同期で適用した計画は再取込できません。');
   if(!autoSync&&!plan.items.length&&!plan.proposalImport)throw Error('学習可能時間のみの訂正は自動同期で取り込んでください。');
   if(!autoSync&&plan.proposalImport&&!plan.items.some(item=>item.stages?.length)&&(plan.proposalImport.source.planningPolicy.adoptionDecision as {prioritySelectionStatus?:string}|undefined)?.prioritySelectionStatus!=='multi_round_recovery_v1'){
    plan=referencePlan(plan.proposalImport.source,tasks,current,binding);
@@ -82,7 +82,7 @@ export function prepareScheduleFile(raw:string,tasks:PlanningTask[],current:Lear
  const decision=plan.proposalImport?.source.planningPolicy.adoptionDecision as {status?:string}|undefined;const requiresApproval=!referenceOnly&&!duplicate;if(requiresApproval&&decision?.status==='guardian_review_required_for_schedule_revision'&&current?.planId!==plan.planId)throw Error('回復案の照合元計画が一致しません。');
  if(!autoSync&&!referenceOnly&&(plan.items.some(item=>item.stages?.length)||(plan.proposalImport?.source.planningPolicy.adoptionDecision as {prioritySelectionStatus?:string}|undefined)?.prioritySelectionStatus==='multi_round_recovery_v1'))approvedStages(plan,tasks,current,requiresApproval||!!duplicate&&decision?.status==='guardian_review_required_for_schedule_revision');
  if(!referenceOnly&&!duplicate){
-  const removed=current?.items.filter(old=>!plan.items.some(item=>item.taskId===old.taskId)&&(old.endDay||old.ranges.length||old.stages?.length||old.baseline.targetDay))??[];
+  const removed=current?.items.filter(old=>!plan.items.some(item=>item.taskId===old.taskId)&&(old.endDay||old.ranges.length||old.stages?.length||old.tutor?.steps.length||old.baseline.targetDay))??[];
   if(removed.length)throw Error('既存の採用予定が対象から外れます。詳細管理で確認してください。');
  }
  return {plan,referenceOnly,duplicate,requiresApproval,scheduledCount:plan.items.filter(item=>item.stages?.length).length};

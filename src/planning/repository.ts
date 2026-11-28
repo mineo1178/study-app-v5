@@ -1,6 +1,7 @@
 import { doc, runTransaction, type Firestore } from "firebase/firestore";
 import { taskWriteVersion, retryTaskWrite } from '../task-write';
 import { emptyPlan, rangeComplete, validatePlan, validatePlanTransition, type PlanningTask, type TaskPlan } from "./model";
+import { tutorWorkflow } from './tutor-workflow';
 import { materialTaskIdentity } from './material-binding';
 import { canConfirmWorkload } from './workload';
 export async function saveTaskPlan(db: Firestore, family: string, taskId: string, expectedRevision: number, plan: TaskPlan, active: () => boolean, complete = false, scheduleContext?:{uid:string;versionId:string|null;workloadIdentity?:string}) {
@@ -20,6 +21,12 @@ export async function saveTaskPlan(db: Firestore, family: string, taskId: string
     const old = task.planning ?? emptyPlan();
     if (old.revision !== expectedRevision) throw new Error("別の端末で計画が更新されました。最新の計画を開き直してください。");
     validatePlanTransition(old, plan);
+    if(JSON.stringify(old.tutorProgress)!==JSON.stringify(plan.tutorProgress)&&(task.isRunning||task.currentDuration>0||task.status==='completed')){
+      throw Error("課題の状態が変わりました。最新の記録を確認してください。");
+    }
+    if(complete&&plan.tutorProgress&&tutorWorkflow({...task,id:taskId,planning:plan} as PlanningTask).phases.length){
+      throw Error("家庭教師の指示に沿って、残りの工程を終えてください。");
+    }
     if (complete && (task.isRunning || task.currentDuration > 0 || !plan.ranges.length || !plan.ranges.every(rangeComplete))) throw new Error("すべての範囲の採点・直しを終え、タイマーを保存してください。");
     tx.update(ref, { planning: { ...plan, revision: expectedRevision + 1 }, ...(complete ? { status: "completed" } : {}), _writeVersion: taskWriteVersion(task) });
   }));

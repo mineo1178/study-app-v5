@@ -48,15 +48,23 @@ it('sends a grounded estimate to the existing schedule validation without mutati
  const before=structuredClone(input.tasks);
  const evaluation=tutorInput(input,[task.unit]);
  expect(evaluation.placements).toHaveLength(1);
- expect(evaluation.data.tasks[0].progress).toBeNull();
+ expect(evaluation.data.tasks[0].ranges).toEqual([
+  {phase:'exercise',minutes:10,conditional:false},
+  {phase:'grading',minutes:3,conditional:false},
+  {phase:'correction',minutes:4,conditional:true},
+  {phase:'check',minutes:4,conditional:false},
+ ]);
  const {candidate,targetRounds}=validateTutorPlan(input,evaluation,evaluation.placements,'tutor-plan',1,now)!;
- expect(candidate.notes.join(' ')).toContain('仮見積 14分');
  expect(candidate.provisional).toBe(true);
  const adoption=mergeTutorSchedule({...input,candidate,targetRounds,now,
   source:{planId:'tutor-plan',revision:1,baseVersion:null,digest:'b'.repeat(64)}});
- expect(adoption.plan?.items[0].ranges[0]).toMatchObject({units:5,minutes:14,day:today});
+ expect(adoption.plan?.items[0].ranges).toEqual([]);
+ expect(adoption.plan?.items[0].tutor).toMatchObject({
+  scope:'練習問題（問１〜５）',steps:[expect.objectContaining({phase:'exercise',minutes:10,estimated:true,day:today}),
+   expect.anything(),expect.objectContaining({phase:'correction',minutes:4,conditional:true}),expect.anything()],
+ });
  expect(input.tasks).toEqual(before);
- expect(tutorInput({...input,tasks:[{...input.tasks[0],task:{...task,status:'in_progress'}},input.tasks[1]]},[task.unit]).placements).toEqual([]);
+ expect(tutorInput({...input,tasks:[{...input.tasks[0],task:{...task,status:'in_progress',isRunning:true}},input.tasks[1]]},[task.unit]).placements).toEqual([]);
 });
 
 it('renders a bulk review and sends confirmed workload changes to replan without changing a deadline or history',()=>{
