@@ -1,4 +1,5 @@
 import {TutorInstructions,type TutorSave} from './TutorInstructions';
+import type {DraftStep} from '../planning/tutor-dates';
 import {MaterialBindingEditor} from './MaterialBindingEditor';
 import {catalogCandidateInfo,catalogMaterialDisplay,registeredNameParts} from '../planning/catalog-display';
 import {deadlineLabel} from '../planning/deadline-label';
@@ -24,7 +25,7 @@ import { displayItem,progressText,endDisplay,targetDisplay,dayDisplay } from '..
 import type { PlanningTask } from '../planning/model';
 import { tutorPhaseNames, tutorWorkflow } from '../planning/tutor-workflow';
 import { downloadJson } from '../planning/download-json';
-export function GanttTaskPanel({materialBinding,audit,recovery,task,plan,today,focusDay,rangeId,onRange,onRecord,busy,onClose,onOpen,legacyProps,onEdit,onTargetEdit,onQuestionSave,onTutorSave,proposal,alert=taskLearningAlert(task,plan,DEFAULT_CALENDAR,today)}:{materialBinding?:Omit<ComponentProps<typeof MaterialBindingEditor>,'task'>;audit:ReturnType<typeof adoptedAudit>;recovery:RecoverySchedule;task:PlanningTask;plan:LearningSchedule|null;today:string;focusDay?:string;rangeId:string;onRange:(id:string)=>void;onRecord:(rangeId:string,patch:Partial<Pick<ScheduleActual,'done'|'graded'|'corrected'>>)=>void;busy:boolean;onClose:()=>void;onOpen:()=>void;legacyProps:ComponentProps<typeof LegacyStudyGantt>;onEdit:WbsSave;onTargetEdit:TargetSave;onQuestionSave:QuestionSave;onTutorSave:TutorSave;proposal?:LearningSchedule|null;alert?:ReturnType<typeof taskLearningAlert>}){
+export function GanttTaskPanel({materialBinding,audit,recovery,draftSteps,task,plan,today,focusDay,rangeId,onRange,onRecord,busy,onClose,onOpen,legacyProps,onEdit,onTargetEdit,onQuestionSave,onTutorSave,proposal,alert=taskLearningAlert(task,plan,DEFAULT_CALENDAR,today)}:{materialBinding?:Omit<ComponentProps<typeof MaterialBindingEditor>,'task'>;audit:ReturnType<typeof adoptedAudit>;recovery:RecoverySchedule;draftSteps?:DraftStep[];task:PlanningTask;plan:LearningSchedule|null;today:string;focusDay?:string;rangeId:string;onRange:(id:string)=>void;onRecord:(rangeId:string,patch:Partial<Pick<ScheduleActual,'done'|'graded'|'corrected'>>)=>void;busy:boolean;onClose:()=>void;onOpen:()=>void;legacyProps:ComponentProps<typeof LegacyStudyGantt>;onEdit:WbsSave;onTargetEdit:TargetSave;onQuestionSave:QuestionSave;onTutorSave:TutorSave;proposal?:LearningSchedule|null;alert?:ReturnType<typeof taskLearningAlert>}){
  const [editing,setEditing]=useState(false);
  const panel=useRef<HTMLElement>(null),[proposedDay,setProposedDay]=useState(focusDay??today),item=displayItem(task,plan),range=item.ranges.find(r=>r.id===rangeId)??item.ranges[0],actual=range?actualOf(task,range.id):null,end=endDisplay(task,plan),target=targetDisplay(task,plan,legacyProps.tasks,today),facts=focusDay?dayDisplay(task,item,plan,focusDay):null;
  const wbs=wbsDates(task,plan),managed=wbsProgress(task,plan),progress=progressFacts(task,plan,today);
@@ -35,6 +36,15 @@ export function GanttTaskPanel({materialBinding,audit,recovery,task,plan,today,f
  const undated=plan?.sync&&!item.tutor&&task.status!=='completed'&&!item.stages?.length&&!item.ranges.some(r=>r.day)
   ?tutorWorkflow(task).phases:[];
  useEffect(()=>{panel.current?.focus({preventScroll:true});},[task.id]);
+ if(draftSteps?.length)return <aside className="sheet-detail" aria-label="仮日程の課題詳細" tabIndex={-1} ref={panel} onKeyDown={event=>{if(event.key==='Escape')onClose();}}>
+  <div className="sheet-detail-header"><div><small>{task.unit}・{focusDay}</small><h3>{title}</h3></div>
+   <button type="button" aria-label="課題詳細を閉じる" onClick={onClose}>閉じる</button></div>
+  <p>家庭教師の仮日程{alert.deadline.day&&' ／ 完了期限 '+alert.deadline.day}</p>
+  <ul>{draftSteps.map((step,index)=><li key={index}>{tutorPhaseNames[step.phase]} 約{step.minutes}分
+   {step.conditional?'・採点結果次第':''}{step.kind==='recovery'?'・回復の別枠未承認':step.kind==='additional'?'・追加時間が必要':''}</li>)}</ul>
+  <p>工程は実績に合わせて進めます。追加時間や回復の別枠は保護者に確認しましょう。</p>
+  <button type="button" className="sheet-start" onClick={onOpen}>学習を開く</button>
+ </aside>;
  if(focusDay&&facts?.tutorSteps.length&&item.tutor&&plan?.sync)return <aside className="sheet-detail" aria-label="選択課題の詳細" tabIndex={-1} ref={panel} onKeyDown={event=>{if(event.key==='Escape')onClose();}}>
   <div className="sheet-detail-header"><div><small>{task.unit}／{SUBJECTS[task.subject as keyof typeof SUBJECTS]??task.subject}</small><h3>{title}</h3></div><button onClick={onClose} aria-label="課題詳細を閉じる">閉じる</button></div>
   <TutorInstructions task={task} plan={item.tutor} day={focusDay} today={today} onOpen={onOpen} onSave={onTutorSave}/>

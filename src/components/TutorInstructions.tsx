@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PlanningTask } from '../planning/model';
-import { tutorPhaseNames, tutorWorkflow, type TutorRecordAction, type TutorPlan } from '../planning/tutor-workflow';
+import { tutorPhaseNames, tutorWorkflow, type TutorRecordAction, type TutorPlan, type TutorStep } from '../planning/tutor-workflow';
 
 export type TutorSave = (task: PlanningTask, action: TutorRecordAction) => Promise<void>;
 
-export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guided = false, onContinue }: {
+export function TutorInstructions({ task, plan, day, today, onOpen, onSave, provisionalSteps, guided = false, onContinue }: {
   task: PlanningTask;
   plan: TutorPlan;
   day?: string;
   today: string;
   onOpen?: () => void;
   onSave: TutorSave;
+  provisionalSteps?: TutorStep[];
   guided?: boolean;
   onContinue?: () => void;
 }) {
@@ -66,12 +67,14 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guid
   const showAssessment = next === 'grading' || next === 'correction' && missingNumbers;
 
   const nextMinutes = plan.steps.find(step => step.phase === next && step.day >= today)?.minutes ??
+    provisionalSteps?.find(step => step.phase === next && step.day === today)?.minutes ??
     plan.remaining?.find(step => step.phase === next)?.minutes;
   const splitPhase = (next === 'exercise' || next === 'correction') &&
     (plan.steps.some(step => step.phase === next && step.day > today) || remaining.some(step => step.phase === next));
   const spansDays = (entries: Pick<TutorPlan['steps'][number], 'day' | 'phase'>[]) =>
     new Set(entries.filter(step => step.phase === 'exercise').map(step => step.day)).size > 1;
-  const splitExercise = next === 'exercise' && (splitPhase || !!state.deferredDay || spansDays(plan.steps) || spansDays(plan.wbs?.hints ?? []));
+  const splitExercise = next === 'exercise' && (splitPhase || !!state.deferredDay || spansDays(plan.steps) || spansDays(plan.wbs?.hints ?? []) || spansDays(provisionalSteps ?? []) ||
+    !!provisionalSteps?.some(step => step.phase === 'exercise' && step.day > today));
   const wbsHints = plan.wbs?.hints.filter(hint => hint.phase === next) ?? [];
   const guideDay = guided ? today : date;
   const hint = wbsHints.find(entry => entry.day === guideDay) ?? wbsHints.find(entry => entry.day >= today) ?? wbsHints.at(-1);

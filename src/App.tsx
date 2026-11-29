@@ -1,6 +1,7 @@
 import { recordTutorAction, tutorWorkflow, type TutorPlan } from "./planning/tutor-workflow";
 import { TutorInstructions, type TutorSave } from "./components/TutorInstructions";
 import { TodayStudyPlan } from "./components/TodayStudyPlan";
+import { projectTutorDates } from "./planning/tutor-dates";
 import { planOf } from "./planning/model";
 import { saveTaskPlan } from "./planning/repository";
 import { useLearningSchedule } from "./planning/use-learning-schedule";
@@ -192,7 +193,7 @@ if (hasFirebaseConfig) {
 // ==========================================
 
 const FAMILY_ID = "oomine-study-2026";
-const APP_VERSION = "v1.89.45";
+const APP_VERSION = "v1.89.46";
 const UNSCHEDULED_TUTOR_GUIDE: TutorPlan = { scope: null, steps: [] };
 
 // Firestore Path 固定（変更禁止）
@@ -3339,6 +3340,8 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   const [selectedUnit, setSelectedUnit] = useState<string | null>(null);
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
   const [recommendedTaskId, setRecommendedTaskId] = useState<string | null>(null);
+  const tutorDates = useMemo(() => projectTutorDates(tasks, learningSchedule.plan, studyDay, learningSchedule.confirmedCapacities),
+    [tasks, learningSchedule.plan, studyDay, learningSchedule.confirmedCapacities]);
   const detailTask = tasks.find(task => task.id === detailTaskId);
   const savedDetailTutor = learningSchedule.plan?.items.find(item => item.taskId === detailTaskId)?.tutor;
   const detailTutor = savedDetailTutor?.wbs?.calculation ? undefined : savedDetailTutor ??
@@ -4675,9 +4678,9 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
         {taskSafetyError&&<p role="alert" className="p-3 text-red-700 bg-red-50">{taskSafetyError}</p>}
         {activeTab==='schedule'&&!isSampleMode&&<DeletedTasks tasks={deletedTasks} onRestore={restoreDeletedTask}/>}
         <StudyReview records={pendingReviews} onConfirm={confirmStudyTime} />
-        {scheduleOpened && <section hidden={activeTab !== "schedule"} aria-label="スケジュール画面" className="min-w-0"><StudyGantt key={`${user?.uid ?? "sample"}-${isSampleMode}`} tasks={tasks} db={session?.database ?? null} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} schedule={learningSchedule} onTutorSave={saveTutor} calculationAttempts={sampleCalculationAttempts} onTaskList={()=>setActiveTab("daily")} active={planningActive} onLocal={(id, updates) => { const latest = tasksRef.current.find(t => t.id === id); if (latest && (latest.planning?.revision ?? 0) <= updates.planning.revision) updateLocalTask(id, updates); }} onActual={(id, rangeId, actual) => { const latest = tasksRef.current.find(t => t.id === id); if (latest) updateLocalTask(id, { scheduleActuals: { ...latest.scheduleActuals, [rangeId]: actual } }); }} onOpen={id=>{setActiveTab("daily");setDetailTaskId(id);}} onCreated={task => setTasks(current => current.some(t => t.id === task.id) ? current : [...current, task])} /></section>}
+        {scheduleOpened && <section hidden={activeTab !== "schedule"} aria-label="スケジュール画面" className="min-w-0"><StudyGantt key={`${user?.uid ?? "sample"}-${isSampleMode}`} tasks={tasks} db={session?.database ?? null} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} schedule={learningSchedule} tutorDates={tutorDates} onTutorSave={saveTutor} calculationAttempts={sampleCalculationAttempts} onTaskList={()=>setActiveTab("daily")} active={planningActive} onLocal={(id, updates) => { const latest = tasksRef.current.find(t => t.id === id); if (latest && (latest.planning?.revision ?? 0) <= updates.planning.revision) updateLocalTask(id, updates); }} onActual={(id, rangeId, actual) => { const latest = tasksRef.current.find(t => t.id === id); if (latest) updateLocalTask(id, { scheduleActuals: { ...latest.scheduleActuals, [rangeId]: actual } }); }} onOpen={(id, guided)=>{setActiveTab("daily");setRecommendedTaskId(guided ? id : null);setDetailTaskId(id);}} onCreated={task => setTasks(current => current.some(t => t.id === task.id) ? current : [...current, task])} /></section>}
           <section hidden={activeTab !== "daily"} aria-label="学習トップ" className="min-w-0">
-          <TodayStudyPlan tasks={tasks} plan={learningSchedule.plan} today={studyDay}
+          <TodayStudyPlan tasks={tasks} plan={learningSchedule.plan} tutorDates={tutorDates} today={studyDay}
             capacity={learningSchedule.confirmedCapacities?.[studyDay] ?? (learningSchedule.plan?.confirmedCapacityDays?.includes(studyDay) ? learningSchedule.plan.capacities[studyDay] : undefined)}
             capacityLoading={deviceOnline && !learningSchedule.error && !learningSchedule.capacityError && learningSchedule.confirmedCapacities === null}
             loading={deviceOnline && learningSchedule.loading} error={learningSchedule.error}
@@ -4860,7 +4863,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
           tutorExercise={detailTutorPhase === "exercise"}
           tutorPhasePending={!!detailTutorPhase}
           tutorInstructions={detailTutor && <TutorInstructions key={detailTaskId} task={detailTask} plan={detailTutor}
-            today={studyDay} day={studyDay} guided onSave={saveTutor} onContinue={closeTaskDetail} />}
+            today={studyDay} day={studyDay} provisionalSteps={tutorDates.plus30.byTask.get(detailTaskId)?.steps} guided onSave={saveTutor} onContinue={closeTaskDetail} />}
           onClose={closeTaskDetail}
           updateLocalTask={updateLocalTask}
           syncTaskToCloud={syncTaskToCloud}
