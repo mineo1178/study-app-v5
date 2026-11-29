@@ -192,7 +192,7 @@ if (hasFirebaseConfig) {
 // ==========================================
 
 const FAMILY_ID = "oomine-study-2026";
-const APP_VERSION = "v1.89.42";
+const APP_VERSION = "v1.89.43";
 const UNSCHEDULED_TUTOR_GUIDE: TutorPlan = { scope: null, steps: [] };
 
 // Firestore Path 固定（変更禁止）
@@ -589,6 +589,7 @@ const StrictTimer = React.memo(
     pauseAllOtherTasks,
     calculationRunning = false,
     relatedHistory = [],
+    tutorExercise = false,
   }: {
     task: Task;
     updateLocalTask: (id: string, updates: Partial<Task>) => void;
@@ -597,6 +598,7 @@ const StrictTimer = React.memo(
     pauseAllOtherTasks: (id: string) => Promise<void>;
     calculationRunning?: boolean;
     relatedHistory?: Task["history"];
+    tutorExercise?: boolean;
   }) => {
     const [localSeconds, setLocalSeconds] = useState(task.currentDuration);
     const [isSaving, setIsSaving] = useState(false);
@@ -739,7 +741,7 @@ const StrictTimer = React.memo(
     return (
       <div className="design20-timer flex flex-col gap-3 md:gap-4 w-full relative">
         <fieldset disabled={isRunning || isSaving || savePending || task.currentDuration > 0} className="flex flex-wrap gap-2 text-sm"><legend>今回の学習条件（平均時間の照合用）</legend><label>実施モード<select value={task.timerMode ?? "first"} onChange={e => saveTimerOptions({ timerMode: e.target.value as "first" | "redo", targetSeconds: studyTargetAverage(task.history, e.target.value as "first" | "redo", task.timerUnits ?? 0, relatedHistory).seconds })}><option value="first">初回</option><option value="redo">解き直し</option></select></label><label>問題・ページの作業量<input type="number" min={0} className="w-20 border p-2" value={task.timerUnits ?? 0} onChange={e => saveTimerOptions({ timerUnits: Math.max(0, Number(e.target.value)), targetSeconds: studyTargetAverage(task.history, task.timerMode ?? "first", Math.max(0, Number(e.target.value)), relatedHistory).seconds })} /></label><label><input type="checkbox" checked={task.timerOperationCheck ?? false} onChange={e => saveTimerOptions({ timerOperationCheck: e.target.checked })} />操作確認（平均の対象外）</label></fieldset>
-        <label className="text-sm"><input type="checkbox" disabled={isSaving || savePending} checked={task.timerGraded ?? false} onChange={e => saveTimerOptions({ timerGraded: e.target.checked })} />この記録は採点まで完了（0点も有効）</label>
+        {!tutorExercise && <label className="text-sm"><input type="checkbox" disabled={isSaving || savePending} checked={task.timerGraded ?? false} onChange={e => saveTimerOptions({ timerGraded: e.target.checked })} />この記録は採点まで完了（0点も有効）</label>}
         <p className="text-xs">平均は同一タスクを優先し、履歴がないときは同教科・同教材名・同カテゴリを参照。同じ作業量・初回／直し・採点済みの条件で照合し、操作確認と確認待ちは除きます。</p>
         <TargetTime seconds={task.targetSeconds ?? targetAverage.seconds} elapsed={localSeconds} sessionId={getStudySessionId(task)} running={isRunning} locked={isSaving || savePending} settingsLocked={task.currentDuration > 0} count={targetAverage.count} provisional={targetAverage.provisional} manual={task.targetSeconds !== undefined && task.targetSeconds !== targetAverage.seconds} averageSeconds={targetAverage.seconds} onChange={seconds => { updateLocalTask(task.id, { targetSeconds: seconds }); syncTaskToCloud(task.id, { targetSeconds: seconds }); }} onLater={handlePauseClick} onEnd={() => void handleStopAndSave()} />
         <div className="flex items-center justify-between bg-slate-50 rounded-2xl md:rounded-3xl p-3 md:p-5 lg:p-6 border border-slate-200 shadow-inner w-full">
@@ -1359,6 +1361,7 @@ const TaskDetailModal = ({
             </label>
             <StrictTimer
               task={task}
+              tutorExercise={tutorExercise}
               relatedHistory={(allTasks as Task[]).filter(t => t.id !== task.id && t.subject === task.subject && t.category === task.category && t.materialName === task.materialName).flatMap(t => t.history)}
               calculationRunning={calculationRunning}
               updateLocalTask={updateLocalTask}
@@ -3951,7 +3954,8 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   // ==========================================
 
   const cycleStatus = (task: Task) => {
-    if (task.status === "in_progress" && task.planning?.tutorProgress && tutorWorkflow(task).phases.length) {
+    const tutor = learningSchedule.plan?.items.find(item => item.taskId === task.id)?.tutor;
+    if (task.status === "in_progress" && (task.planning?.tutorProgress || tutor && !tutor.wbs?.calculation) && tutorWorkflow(task).phases.length) {
       setDetailTaskId(task.id);
       return;
     }
@@ -3993,7 +3997,8 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
     const snapshot = latest && getStudySessionId(latest) === getStudySessionId(task) ? latest : task;
     const current = { ...snapshot, sessionReviewFlags: Array.from(new Set([...(snapshot.sessionReviewFlags ?? []), ...(task.sessionReviewFlags ?? [])])) };
     const queued = getPendingSessionOperations().find((item) => item.kind === "save" && item.taskId === task.id && item.sessionId === getStudySessionId(current));
-    const operation = queued ?? createStudySessionOperation(current, "save");
+    const exercisePending = task.id === detailTaskId && detailTutorPhase === "exercise";
+    const operation = queued ?? createStudySessionOperation(exercisePending ? { ...current, timerGraded: false } : current, "save");
     if (!queued || operation.capturedSeconds === undefined) {
       const captured = Math.max(operation.capturedSeconds ?? 0, getElapsedSeconds(task, getStudyStopReview(task, operation.at).endAt));
       if (captured > 0 || !queued) operation.capturedSeconds = captured;

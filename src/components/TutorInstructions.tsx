@@ -24,6 +24,7 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guid
   const canReview = !state.retryDay || today > state.retryDay;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [confirmExercise, setConfirmExercise] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (guided && next !== 'exercise') heading.current?.focus();
@@ -68,6 +69,9 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guid
     plan.remaining?.find(step => step.phase === next)?.minutes;
   const splitPhase = (next === 'exercise' || next === 'correction') &&
     (plan.steps.some(step => step.phase === next && step.day > today) || remaining.some(step => step.phase === next));
+  const spansDays = (entries: Pick<TutorPlan['steps'][number], 'day' | 'phase'>[]) =>
+    new Set(entries.filter(step => step.phase === 'exercise').map(step => step.day)).size > 1;
+  const splitExercise = next === 'exercise' && (splitPhase || !!state.deferredDay || spansDays(plan.steps) || spansDays(plan.wbs?.hints ?? []));
   const wbsHints = plan.wbs?.hints.filter(hint => hint.phase === next) ?? [];
   const guideDay = guided ? today : date;
   const hint = wbsHints.find(entry => entry.day === guideDay) ?? wbsHints.find(entry => entry.day >= today) ?? wbsHints.at(-1);
@@ -81,7 +85,8 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guid
     </>}
     {!guided && steps.length > 0 && <ul>{steps.map((step, index) => <li key={index}>
       <strong>{tutorPhaseNames[step.phase]}{step.conditional && state.count === null && '（予備枠）'}</strong>
-      {' '}{step.minutes}分{step.estimated && '（仮見積）'}。{instructions[step.phase]}
+      {' '}{step.minutes}分{step.estimated && '（仮見積）'}。{step.phase === 'grading' && next === 'exercise'
+        ? '全範囲の演習を終えてから採点しよう。' : instructions[step.phase]}
       {plan.wbs?.hints.filter(entry=>entry.phase===step.phase&&entry.day===step.day).map(entry=><p key={entry.phase}>{entry.instruction}</p>)}
     </li>)}</ul>}
     {!guided && (scheduled.length > 0 || remaining.length > 0 || unlisted.length > 0) && <details>
@@ -105,11 +110,23 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guid
     </ul></details>}
     {guided && timerPending && <p>先にタイマーを止めて、学習時間を保存しよう。</p>}
     {guided && deferred && <p>残ったところは次の学習プランに入ります。</p>}
-    {guided && splitPhase && <p>範囲がまだ残っていたら、時間を保存して今日はここまでにしよう。</p>}
+    {guided && splitPhase && !splitExercise && <p>範囲がまだ残っていたら、時間を保存して今日はここまでにしよう。</p>}
     {showNumbers && <p>解き直す問題 {state.questions.join('、')}</p>}
     {next === 'correction' && missingNumbers && <p>番号が未登録の誤答は、採点した答案で確認しよう。</p>}
     {next === 'exercise' && <>{onOpen && <button onClick={onOpen}>学習を開く</button>}
-      <button disabled={blocked} onClick={() => void save({ phase: 'exercise' })}>{guided ? '範囲の演習を終えた' : '演習を終えた'}</button></>}
+      {splitExercise ? <>
+        <p>この演習は分かれています。今日の分で終わるときは、学習時間を保存して「今日はここまで」を押そう。</p>
+        {!deferred && <>
+          <button type="button" disabled={blocked} onClick={() => void save({ phase: 'defer' })}>今日はここまで（今日の分だけ終了）</button>
+          {!confirmExercise && <button type="button" disabled={blocked} onClick={() => setConfirmExercise(true)}>課題全体の演習を終えた</button>}
+          {confirmExercise && <fieldset>
+            <legend>別の日に予定されていた分も含め、すべての演習が終わりましたか？</legend>
+            <button type="button" disabled={blocked} onClick={() => void save({ phase: 'exercise' })}>全範囲を終えたので採点へ</button>
+            <button type="button" onClick={() => setConfirmExercise(false)}>戻る</button>
+          </fieldset>}
+        </>}
+      </> : <button disabled={blocked} onClick={() => void save({ phase: 'exercise' })}>{guided ? '範囲の演習を終えた' : '演習を終えた'}</button>}
+    </>}
     {showAssessment && <form key={next} onSubmit={event => {
       event.preventDefault();
       if (blocked) return;
@@ -127,7 +144,7 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guid
     {next === 'review' && <button disabled={blocked || !canReview} onClick={() => void save({ phase: 'review' })}>{canReview ? '再復習を終えた' : '翌日以降に再復習'}</button>}
     {guided && onContinue && (!next || deferred || next === 'review' && !canReview ?
       <button type="button" onClick={onContinue}>今日のプランに戻る</button> :
-      <button type="button" disabled={blocked} onClick={() => void save({ phase: 'defer' })}>今日はここまで</button>)}
+      !splitExercise && <button type="button" disabled={blocked} onClick={() => void save({ phase: 'defer' })}>今日はここまで</button>)}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

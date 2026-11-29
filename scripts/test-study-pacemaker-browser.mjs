@@ -129,6 +129,64 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.screenshot({ path: join(out, page === desktop ? 'wbs-desktop.png' : 'wbs-mobile.png') });
   }
+  for (const page of [desktop, mobile]) {
+    await page.clock.install({ time: new Date('2026-11-29T09:30:00+09:00') });
+  }
+  await fixture(desktop, 'publishPriorityAndSplitPlan');
+  await desktop.goto(base);
+  const required = group(desktop, '今日の予定');
+  await required.getByText('補強の必須課題B', { exact: true }).waitFor();
+  assert.equal(await required.getByRole('listitem').count(), 5);
+  await required.getByText('学習枠超過・再計画待ち', { exact: true }).first().waitFor();
+  const optional = group(desktop, '余裕があれば');
+  assert.deepEqual(await optional.getByRole('heading', { level: 4 }).allTextContents(), ['余裕があるときの課題']);
+  const reserve = group(desktop, '採点結果次第');
+  assert.deepEqual((await reserve.getByRole('listitem').allTextContents()).map(text => text.trim()), ['予備枠だけの課題先に採点する']);
+  const priorityCard = required.getByRole('listitem').filter({ hasText: '重点の必須課題' });
+  await priorityCard.getByText('採点結果次第で解き直し').waitFor();
+  assert.equal(await plan(desktop).getByRole('heading', { name: '重点の必須課題', exact: true }).count(), 1);
+  await desktop.screenshot({ path: join(out, 'priority-desktop.png') });
+
+  const splitCard = required.getByRole('listitem').filter({ hasText: '分割演習・続きあり' });
+  await splitCard.getByRole('button', { name: '学習を始める' }).click();
+  await guides(desktop).getByText('類題1〜3の作図をしよう。').waitFor();
+  assert.equal(await desktop.getByLabel('この記録は採点まで完了', { exact: false }).count(), 0);
+  await desktop.getByRole('button', { name: '学習タイマーを開始', exact: true }).click();
+  const pause = desktop.getByRole('button', { name: '学習タイマーを一時停止', exact: true });
+  await pause.waitFor();
+  await desktop.clock.runFor(2500);
+  await pause.click();
+  await desktop.getByRole('button', { name: '計測を終了して記録を保存', exact: false }).click();
+  await guides(desktop).getByRole('button', { name: '今日はここまで（今日の分だけ終了）' }).click();
+  await desktop.getByRole('button', { name: 'タスク詳細を閉じる' }).waitFor({ state: 'hidden' });
+  const partial = (await fixture(desktop, 'tutorSnapshot')).records['priority-split'];
+  assert.equal(partial.history.length, 1);
+  assert.equal(partial.history[0].graded, false);
+  assert.ok(partial.planning.tutorProgress.deferredAt);
+  assert.equal(partial.planning.tutorProgress.exerciseAt, undefined);
+  assert.equal(partial.planning.tutorProgress.assessment, undefined);
+
+  const early = required.getByRole('listitem').filter({ hasText: '分割演習・早期完了' });
+  await early.getByRole('button', { name: '学習を始める' }).click();
+  await guides(desktop).getByRole('button', { name: '課題全体の演習を終えた' }).click();
+  assert.equal(await guides(desktop).getByRole('button', { name: '採点結果を記録' }).count(), 0);
+  await guides(desktop).getByRole('button', { name: '戻る', exact: true }).click();
+  assert.equal((await fixture(desktop, 'tutorSnapshot')).records['priority-early'].planning.tutorProgress?.exerciseAt, undefined);
+  await guides(desktop).getByRole('button', { name: '課題全体の演習を終えた' }).click();
+  await guides(desktop).getByRole('button', { name: '全範囲を終えたので採点へ' }).click();
+  await guides(desktop).getByRole('button', { name: '採点結果を記録' }).waitFor();
+
+  await mobile.clock.setSystemTime(new Date('2026-12-01T10:00:00+09:00'));
+  await mobile.goto(base);
+  await group(mobile, '今日の予定').getByRole('listitem').filter({ hasText: '分割演習・続きあり' })
+    .getByRole('button', { name: '学習を始める' }).tap();
+  await guides(mobile).getByText('類題4〜5の体積を求めよう。').waitFor();
+  assert.equal(await guides(mobile).getByRole('button', { name: '採点結果を記録' }).count(), 0);
+  await guides(mobile).getByRole('button', { name: '課題全体の演習を終えた' }).tap();
+  await mobile.screenshot({ path: join(out, 'split-confirm-mobile.png') });
+  await guides(mobile).getByRole('button', { name: '全範囲を終えたので採点へ' }).tap();
+  await guides(mobile).getByRole('button', { name: '採点結果を記録' }).waitFor();
+  assert.equal((await fixture(mobile, 'tutorSnapshot')).records['priority-split'].history.length, 1);
   assert.deepEqual(errors, []);
   console.log('Study pacemaker Edge desktop and mobile PASS');
 } finally {

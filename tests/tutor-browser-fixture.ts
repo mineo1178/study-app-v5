@@ -150,3 +150,42 @@ export async function publishBrowserWbsPlan() {
   return applyTutorCandidate({ candidate, observedAt, manifest: { rounds: [item.unit] },
     source: { planId: candidate.planId, revision: 10, baseVersion: candidate.baseVersion, digest: 'a'.repeat(64) } });
 }
+
+export async function publishPriorityAndSplitPlan() {
+  const { db, uid, tasks } = context();
+  const today = '2026-11-29', secondDay = '2026-12-01';
+  const at = Date.now();
+  const fixture = [
+    ['split', '分割演習・続きあり', 'P1'], ['early', '分割演習・早期完了', 'P1'],
+    ['p1', '重点の必須課題', 'P1'], ['p2-a', '補強の必須課題A', 'P2'], ['p2-b', '補強の必須課題B', 'P2'],
+    ['p3', '余裕があるときの課題', 'P3'], ['reserve', '予備枠だけの課題', 'P2'],
+  ] as const;
+  const batch = writeBatch(db);
+  const items = fixture.map(([id, title, priority]) => {
+    const task: PlanningTask = { ...scheduleTask, id: 'priority-' + id, title, unit: '第99回', planning: {
+      ...emptyPlan(), deadline: '2026-12-04',
+      ...(id === 'reserve' ? { tutorProgress: { exerciseAt: at - 1000 } } : {}),
+    } };
+    batch.set(doc(tasks, task.id), { ...task, currentDuration: 0, currentMemo: '', createdAt: new Date(at).toISOString(),
+      lastUpdatedAt: at, ...(id === 'split' ? { timerGraded: true } : {}) });
+    const exercise = { phase: 'exercise' as const, day: today, minutes: 5, estimated: true, conditional: false };
+    const correction = { phase: 'correction' as const, day: today, minutes: 3, estimated: true, conditional: true };
+    const grading = { phase: 'grading' as const, day: today, minutes: 2, estimated: true, conditional: false };
+    const isSplit = id === 'split' || id === 'early';
+    const steps = isSplit ? [exercise, { ...exercise, day: secondDay }, { ...grading, day: secondDay }] :
+      id === 'reserve' ? [correction] : id === 'p1' ? [exercise, grading, correction] : [exercise];
+    return { ...oldItem(task), tutor: { scope: null, steps, wbs: { priority, startDay: today, targetDay: secondDay,
+      hints: isSplit ? [
+        { phase: exercise.phase, day: today, minutes: 5, instruction: '類題1〜3の作図をしよう。' },
+        { phase: exercise.phase, day: secondDay, minutes: 5, instruction: '類題4〜5の体積を求めよう。' },
+      ] : [],
+    } } };
+  });
+  await batch.commit();
+  const binding = await accountKey(project, family, uid);
+  await importSchedule(db, family, { uid, binding, active: () => true }, {
+    ...scheduleFixture(), planId: 'split-priority-fixture', accountBinding: binding, generatedAt: new Date(at).toISOString(),
+    scope: [{ unit: '第99回', subjects: ['math'], deadline: null }], capacities: { [today]: 45, [secondDay]: 30 }, items,
+  });
+  await setDoc(scheduleCapacityRef(db, family, uid), { schemaVersion: 1, capacities: { [today]: 12, [secondDay]: 30 } });
+}
