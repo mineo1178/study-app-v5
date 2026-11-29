@@ -4,7 +4,7 @@ import type {PlanningTask} from './model';
 export type StudyEvent={eventId:string;kind:'karite'|'placement'|'lesson'|'special'|'other'|'closure';name:string;label:string;day:string;rounds:string[];source:string;confirmed:boolean;updatedAt:string;nextLessonFor?:string[];cancelled?:boolean};
 export type RoundDeadline={unit:string;day:string;source:string;confirmed:boolean;updatedAt:string};
 export type EventCalendar={schemaVersion:'learning-events/1';calendarId:string;revision:number;generatedAt:string;events:StudyEvent[];deadlines:RoundDeadline[]};
-export type DeadlineResult={unit:string;day:string|null;confirmed:boolean;basis:string;eventId?:string};
+export type DeadlineResult={unit:string;day:string|null;confirmed:boolean;basis:string;eventId?:string;review?:string};
 export type DeadlineChange={unit:string;before:DeadlineResult;after:DeadlineResult;changedAt:string};
 export type EventStore={calendar:EventCalendar;history:DeadlineChange[];ledger:Record<string,{revision:number;content:string}>};
 // Only facts explicitly confirmed in the user's release requirements are bundled.
@@ -34,13 +34,41 @@ export function parseEventCalendar(raw:string):EventCalendar{
  return p as EventCalendar;
 }
 export function visibleEvents(calendar:EventCalendar){return calendar.events.filter(e=>e.confirmed&&!e.cancelled).sort((a,b)=>a.day.localeCompare(b.day)||a.eventId.localeCompare(b.eventId));}
-export function automaticDeadline(unit:string,calendar:EventCalendar,capacities:Record<string,number>={}):DeadlineResult{
+const weekday=(day:string)=>new Date(day+'T00:00:00Z').getUTCDay();
+export function testStudyDeadline(event:StudyEvent){
+ const day=weekday(event.day);
+ return addDays(event.day,day===0?-3:day===6?-2:-1);
+}
+export function confirmedStudyTests(calendar:EventCalendar){
+ return visibleEvents(calendar).filter(e=>e.kind==='karite'||e.kind==='placement');
+}
+export function roundStudyTests(unit:string,calendar:EventCalendar){
+ return confirmedStudyTests(calendar).filter(e=>e.rounds.includes(unit));
+}
+export function roundStudyStart(unit:string,calendar:EventCalendar){
+ const events=visibleEvents(calendar);
+ // Only a confirmed lesson linking the two rounds establishes a transition.
+ const lesson=events.find(e=>e.kind==='lesson'&&e.rounds.includes(unit)&&e.nextLessonFor?.length);
+ if(!lesson)return null;
+ const linkedTests=confirmedStudyTests(calendar).filter(e=>[0,6].includes(weekday(e.day))&&
+  lesson.nextLessonFor!.some(previous=>e.rounds.includes(previous))&&!e.rounds.includes(unit)&&
+  lesson.day>=addDays(testStudyDeadline(e),-3)&&lesson.day<=addDays(testStudyDeadline(e),7));
+ const linkedTest=linkedTests.find(e=>weekday(lesson.day)===5&&addDays(testStudyDeadline(e),1)===lesson.day)??linkedTests.at(-1);
+ return linkedTest?addDays(testStudyDeadline(linkedTest),1):weekday(lesson.day)===5?lesson.day:null;
+}
+export function automaticDeadline(unit:string,calendar:EventCalendar,capacities?:Record<string,number>):DeadlineResult;
+export function automaticDeadline(unit:string,calendar:EventCalendar):DeadlineResult{
  const explicit=calendar.deadlines.find(d=>d.unit===unit&&d.confirmed);
- if(explicit)return{unit,day:explicit.day,confirmed:true,basis:'明示完了期限：'+explicit.source};
  const events=visibleEvents(calendar),lesson=events.find(e=>e.kind==='lesson'&&e.nextLessonFor?.includes(unit));
- if(lesson)return{unit,day:addDays(lesson.day,-1),confirmed:true,basis:'確定した次回授業の前日：'+lesson.source,eventId:lesson.eventId};
- const test=events.find(e=>['karite','placement'].includes(e.kind)&&e.rounds.includes(unit)),available=test?Object.keys(capacities).filter(d=>validDay(d)&&d<test.day&&capacities[d]>0).sort().at(-1):null;
- return{unit,day:available??null,confirmed:false,basis:available?'テスト前の学習可能日による仮案（未採用）':'完了期限の根拠未確認',...(test?{eventId:test.eventId}:{})};
+ const test=roundStudyTests(unit,calendar)[0],testDay=test?testStudyDeadline(test):null;
+ const candidates:{day:string;basis:string;eventId?:string}[]=[];
+ if(explicit)candidates.push({day:explicit.day,basis:'明示完了期限：'+explicit.source});
+ if(test&&testDay)candidates.push({day:testDay,basis:([0,6].includes(weekday(test.day))?'テスト週の木曜日：':'テスト前日：')+test.source,eventId:test.eventId});
+ if(lesson)candidates.push({day:addDays(lesson.day,-1),basis:'確定した次回授業の前日：'+lesson.source,eventId:lesson.eventId});
+ const earliest=candidates.sort((a,b)=>a.day.localeCompare(b.day))[0];
+ if(!earliest)return{unit,day:null,confirmed:false,basis:'完了期限の根拠未確認'};
+ const review=explicit&&testDay&&explicit.day>testDay?'明示期限 '+explicit.day+' とテストに基づく期限 '+testDay+' の相違を要確認':undefined;
+ return{unit,confirmed:true,...earliest,...(review?{review}:{})};
 }
 export function emptyEventStore():EventStore{return{calendar:structuredClone(DEFAULT_CALENDAR),history:[],ledger:{}};}
 export function parseEventStore(raw:string):EventStore{

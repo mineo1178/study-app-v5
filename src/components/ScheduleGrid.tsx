@@ -4,11 +4,10 @@ import {taskDisplayTitle} from '../planning/material-display';
 import {adoptedDay,adoptedAudit,previewScheduleRanges} from '../planning/schedule-layers';
 import type {RecoverySchedule} from '../planning/recovery-schedule';
 import {learningAlerts} from '../planning/learning-alerts';
-import {visibleTutorSteps} from '../planning/gantt-display';
 import {tutorPhaseNames} from '../planning/tutor-workflow';
-import {laterStudyCandidates} from '../planning/study-pacemaker';
+import {laterStudyCandidates,tutorAgenda} from '../planning/study-pacemaker';
 import {EventRow} from './EventRow';
-import {automaticDeadline,DEFAULT_CALENDAR,type EventCalendar,type DeadlineChange} from '../planning/events';
+import {automaticDeadline,DEFAULT_CALENDAR,roundStudyStart,type EventCalendar,type DeadlineChange} from '../planning/events';
 import {PaceDashboard} from './PaceDashboard';
 import {ProgressComparison} from './ProgressComparison';
 import {ganttLag} from '../planning/gantt-lag';
@@ -34,13 +33,8 @@ export function ScheduleGrid({recovery,tasks,plan,today,start,span,onStart,onSpa
  const [expanded,setExpanded]=useState<Set<string>>(()=>new Set()),scroll=useRef<HTMLDivElement>(null),days=useMemo(()=>Array.from({length:span},(_,i)=>addDays(start,i)),[start,span]);
  const [incompleteOnly,setIncompleteOnly]=useState(false);
  const visibleTasks=useMemo(()=>incompleteOnly?tasks.filter(task=>task.status!=='completed'):tasks,[tasks,incompleteOnly]);
- const tutorStepsByTask=useMemo(()=>{
-  const items=new Map(plan?.items.map(item=>[item.taskId,item]));
-  return new Map(tasks.flatMap(task=>{
-   const item=items.get(task.id);
-   return item?.tutor?[[task.id,visibleTutorSteps(task,item)] as const]:[];
-  }));
- },[plan,tasks]);
+ const agendaByTask=useMemo(()=>new Map(tutorAgenda(tasks,plan,today,calendar).map(entry=>[entry.task.id,entry])),[tasks,plan,today,calendar]);
+ const tutorStepsByTask=useMemo(()=>new Map([...agendaByTask].map(([id,entry])=>[id,entry.steps])),[agendaByTask]);
  const nextTutor=tasks.flatMap(task=>(tutorStepsByTask.get(task.id)??[]).map(step=>({task,step})))
   .filter(({step})=>step.day>=today).sort((a,b)=>a.step.day.localeCompare(b.step.day))[0];
  const later=useMemo(()=>laterStudyCandidates(tasks,plan,today,calendar),[tasks,plan,today,calendar]);
@@ -71,29 +65,31 @@ export function ScheduleGrid({recovery,tasks,plan,today,start,span,onStart,onSpa
   if(!steps.length)return [];
   const names=[...new Set(steps.map(step=>tutorPhaseNames[step.phase]))].join('・');
   const label=task?[...new Set(steps.map(step=>phaseLabel[step.phase]))].join('・'):steps.length+'工程';
-  const recovery=row.tasks.some(t=>plan?.items.find(item=>item.taskId===t.id)?.tutor?.recoveryDeadline&&
-   tutorStepsByTask.get(t.id)?.some(step=>step.day===day));
+  const recovery=row.tasks.some(t=>{
+   const entry=agendaByTask.get(t.id);
+   return entry?.deadline&&day>entry.deadline&&entry.steps.some(step=>step.day===day);
+  });
   const detail=(task?taskDisplayTitle(task):row.label)+' '+day+' 家庭教師の予定 '+names+(recovery?'（期限後の回復）':'');
   return [<button type="button" key={day} className={'sheet-run sheet-plan sheet-tutor'+(recovery?' sheet-tutor-recovery':'')} data-tutor-day={day}
    style={{left:`calc(${index} * var(--day-width) + 2px)`,width:'calc(var(--day-width) - 4px)'}}
    title={detail} aria-label={detail} onClick={event=>{event.stopPropagation();if(task)onSelect(task.id,day);else toggle(row.key);}}>{recovery?'回復 ':''}{label}</button>];
  });
- const tutor=task&&plan?.items.find(item=>item.taskId===task.id)?.tutor;
  const taskSteps=task?tutorStepsByTask.get(task.id)??[]:[];
- const forecastStart=taskSteps[0]?.day??tutor?.wbs?.startDay;
- const forecastEnd=[taskSteps.at(-1)?.day,tutor?.wbs?.targetDay].filter((day):day is string=>!!day).sort().at(-1);
+ const forecastStart=taskSteps[0]?.day;
+ const forecastEnd=taskSteps.at(-1)?.day;
  const rail=forecastStart&&forecastEnd&&task?.status!=='completed'
   ?contiguousRuns(days.map(day=>day>=forecastStart&&day<=forecastEnd))[0]:null;
  const forecastBar=rail&&task&&<button type="button" className="sheet-run sheet-tutor-window"
   style={{left:`calc(${rail.start} * var(--day-width) + 2px)`,width:`calc(${rail.end-rail.start+1} * var(--day-width) - 4px)`}}
-  aria-label={task.title+'の概算期間 '+forecastStart+'〜'+forecastEnd} title="着手から完了目標までの目安"
+  aria-label={task.title+'の配置済み期間 '+forecastStart+'〜'+forecastEnd} title="配置済みの学習期間"
   onClick={event=>{event.stopPropagation();onSelect(task.id);}}/>;
  const alerts=learningAlerts(row.tasks,plan,calendar,today),warning=task&&alerts.rows[0]?deadlineLabel(alerts.rows[0]):null,candidate=task?catalogCandidateInfo(task):null;
- const roundDeadline=row.kind==='unit'?automaticDeadline(row.label,calendar,plan?.capacities):null,taskDue=alerts.rows.filter(r=>r.deadline.confirmed&&r.deadline.day).sort((a,b)=>a.deadline.day!.localeCompare(b.deadline.day!))[0];
+ const roundDeadline=row.kind==='unit'?automaticDeadline(row.label,calendar):null,taskDue=alerts.rows.filter(r=>r.deadline.confirmed&&r.deadline.day).sort((a,b)=>a.deadline.day!.localeCompare(b.deadline.day!))[0];
+ const roundStart=row.kind==='unit'?roundStudyStart(row.label,calendar):null;
  const deadline=roundDeadline?(!roundDeadline.day||!roundDeadline.confirmed)&&taskDue?{...roundDeadline,day:taskDue.deadline.day,confirmed:true,basis:taskDue.deadline.source,taskSpecific:true}:{...roundDeadline,taskSpecific:false}:null;
  const lag=ganttLag(row.tasks,plan,today,row.kind!=='task'),points=lag.manual??lag.goal,pointTitle=indicators.map(i=>i.text+'：'+i.description).join('／'),lines=task?lightningPoints(task,plan,today,start,span):[];
  return <div key={row.key} className={'sheet-row kind-'+row.kind+(task?.id===selectedId?' is-selected':'')} role="row" data-overdue={task&&alerts.overdue.length?true:undefined} data-grid-task={task?.id} data-grid-group={!task?row.key:undefined} onClick={task?()=>onSelect(task.id):undefined}>
- <div className="sheet-name" role="rowheader" style={{'--depth':row.depth} as CSSProperties} data-has-deadline={warning?true:undefined}>{warning&&<span className={"sheet-deadline-badge sheet-deadline-"+warning.tone} role="note" title={warning.description} aria-label={warning.description}><span aria-hidden="true">{warning.tone==='overdue'?'⚠':'◷'}</span> {warning.text}</span>}{task?<button className="sheet-task-name" onClick={e=>{e.stopPropagation();onSelect(task.id);}} title={taskDisplayTitle(task)}>{row.label}</button>:row.tasks.length?<button className="sheet-group-name" title={row.label} aria-expanded={!collapsed.has(row.key)} onClick={()=>toggle(row.key)}><span aria-hidden="true">{collapsed.has(row.key)?'▶':'▼'}</span><span className="sheet-group-label"><span>{row.kind==='subject'?(SUBJECTS[row.label as keyof typeof SUBJECTS]??row.label):row.label}</span>{deadline&&<small className={"sheet-round-deadline "+(alerts.overdue.length?"sheet-overdue":"")} title={deadline.basis+'。演習・採点・必要な直し・最終確認まで。既存予定・固定目標は保持。'}>{alerts.overdue.length?'期限超過・残'+alerts.overdue.length+'件':deadline.day?(deadline.taskSpecific?'課題期限 ':deadline.confirmed?'完了期限 ':'仮案 ')+short(deadline.day):'期限未設定'}</small>}</span><small title={'全課題'+counts.total+'件・完了'+counts.completed+'件・取り組み中'+counts.inProgress+'件・未着手'+counts.notStarted+'件'} aria-label={'全課題'+counts.total+'件・完了'+counts.completed+'件・取り組み中'+counts.inProgress+'件・未着手'+counts.notStarted+'件'}>{counts.completed}/{counts.total}件完了・残{counts.total-counts.completed}件</small></button>:<span>{row.label}（課題未登録）</span>}{candidate&&<small className="sheet-material-candidate" title={candidate.label}>対応未確認</small>}</div>
+ <div className="sheet-name" role="rowheader" style={{'--depth':row.depth} as CSSProperties} data-has-deadline={warning?true:undefined}>{warning&&<span className={"sheet-deadline-badge sheet-deadline-"+warning.tone} role="note" title={warning.description} aria-label={warning.description}><span aria-hidden="true">{warning.tone==='overdue'?'⚠':'◷'}</span> {warning.text}</span>}{task?<button className="sheet-task-name" onClick={e=>{e.stopPropagation();onSelect(task.id);}} title={taskDisplayTitle(task)}>{row.label}</button>:row.tasks.length?<button className="sheet-group-name" title={row.label} aria-expanded={!collapsed.has(row.key)} onClick={()=>toggle(row.key)}><span aria-hidden="true">{collapsed.has(row.key)?'▶':'▼'}</span><span className="sheet-group-label"><span>{row.kind==='subject'?(SUBJECTS[row.label as keyof typeof SUBJECTS]??row.label):row.label}</span>{roundStart&&<small className="sheet-round-deadline">開始 {short(roundStart)}</small>}{deadline&&<small className={"sheet-round-deadline "+(alerts.overdue.length?"sheet-overdue":"")} title={[deadline.basis,deadline.review,'演習・採点・必要な直し・最終確認まで'].filter(Boolean).join('。')}>{alerts.overdue.length?'期限超過・残'+alerts.overdue.length+'件':deadline.day?(deadline.taskSpecific?'課題期限 ':deadline.confirmed?'完了期限 ':'仮案 ')+short(deadline.day):'期限未設定'}</small>}</span><small title={'全課題'+counts.total+'件・完了'+counts.completed+'件・取り組み中'+counts.inProgress+'件・未着手'+counts.notStarted+'件'} aria-label={'全課題'+counts.total+'件・完了'+counts.completed+'件・取り組み中'+counts.inProgress+'件・未着手'+counts.notStarted+'件'}>{counts.completed}/{counts.total}件完了・残{counts.total-counts.completed}件</small></button>:<span>{row.label}（課題未登録）</span>}{candidate&&<small className="sheet-material-candidate" title={candidate.label}>対応未確認</small>}</div>
  <div className="sheet-number wbs-progress" role="cell" title={pointTitle}>{task&&progress?<WbsCell task={task} plan={plan} field="progress" onSave={onEdit}><span title={progress.value===null?'未測定':progress.source}>{progress.value===null?'—':Math.round(progress.value*10)/10+'%'} </span><small className="wbs-source">{progress.value===null?'未測定':progress.source==='初期'?'管理初期':progress.source}</small></WbsCell>:<span title="件数ベースの課題完了率">{completionPercent(counts.completed,counts.total)}%<small className="wbs-source">件数</small></span>}{points!==null&&<small className={'sheet-points '+(lag.manual!==null?'sheet-lag-manual':'sheet-lag-goal')}>{shortPoints(points)}</small>}</div>
  <div className="sheet-timeline" role="cell">{deadline?.day&&days.includes(deadline.day)&&<span className="sheet-deadline-marker" style={{left:`calc(${days.indexOf(deadline.day)} * var(--day-width) + 2px)`}} title={deadline.basis}>{deadline.taskSpecific?'課題期限':deadline.confirmed?'完了期限':'期限仮案'}</span>}{days.map((day,i)=><span key={day} className={'sheet-slot '+(day===today?'sheet-today':'')+([0,6].includes(weekday(day))?' sheet-weekend':'')} style={{gridColumn:i+1}} data-grid-day={day}/>)}{contiguousRuns(days.map(day=>suggestions.some(a=>a.day===day))).map(run=><button key={'proposal'+run.start} className="sheet-run sheet-proposal" style={{left:'calc('+run.start+' * var(--day-width) + 2px)',width:'calc('+(run.end-run.start+1)+' * var(--day-width) - 4px)'}} aria-label={(task?.title??row.label)+'の推奨予定（未採用）'} title={suggestions.filter(a=>a.day>=days[run.start]&&a.day<=days[run.end]).map(a=>a.day+' '+a.title+' '+a.phase+' '+a.minutes+'分'+(a.recovery?'（期限後の回復案）':'')+'／仮見積').join('／')} onClick={e=>{e.stopPropagation();if(task)onSelect(task.id,days[run.start]);else toggle(row.key);}}/>)}{contiguousRuns(facts.map((fact,index)=>fact.planned&&!row.tasks.some(t=>tutorStepsByTask.get(t.id)?.some(step=>step.day===days[index])))).map(run=><button key={'plan'+run.start} className={"sheet-run sheet-plan"+(audits.some(a=>a.conflict)?" sheet-plan-conflict":"")} style={{left:`calc(${run.start} * var(--day-width) + 2px)`,width:`calc(${run.end-run.start+1} * var(--day-width) - 4px)`}} aria-label={(task?.title??row.label)+'の予定 '+days[run.start]+'〜'+days[run.end]} title={(audits.some(a=>a.conflict)?'期限後予定・計画不整合（保存予定を保持）／':'')+audits.map(a=>a.detail).join('／')+'／予定期間は進捗率ではありません'} onClick={e=>{e.stopPropagation();if(task)onSelect(task.id,days[run.start]);else toggle(row.key);}}/>)}{forecastBar}{tutorButtons}{contiguousRuns(facts.map(f=>f.actual)).map(run=><button key={'actual'+run.start} className="sheet-run sheet-actual" style={{left:`calc(${run.start} * var(--day-width) + 2px)`,width:`calc(${run.end-run.start+1} * var(--day-width) - 4px)`}} aria-label={(task?.title??row.label)+'の実績 '+days[run.start]+'〜'+days[run.end]} title={days.slice(run.start,run.end+1).map((day,i)=>{const f=facts[run.start+i];return day+'：学習履歴 '+f.seconds+'秒／範囲実績 '+f.actualRanges+'件（進捗率とは別）';}).join('\n')} onClick={e=>{e.stopPropagation();if(task)onSelect(task.id,days[run.start]);else toggle(row.key);}}/>)}{task&&lines.length>0&&<svg className="sheet-lightning" viewBox={"0 0 "+span*74+" 40"} preserveAspectRatio="none" aria-label={task.title+"の進捗比較（左は遅れ・右は先行）"}>{lines.map(line=><polyline key={line.kind} points={line.points} fill="none" stroke={line.kind==='goal'?'#7e22ce':'#dc2626'} strokeWidth="2.5" strokeDasharray={line.kind==='goal'?'6 4':undefined}><title>{line.kind==='goal'?'固定目標':'採用済み手動計画'}との差 {line.difference}pt</title></polyline>)}</svg>}</div></div>;
  }

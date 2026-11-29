@@ -6,7 +6,7 @@ import {emptyPlan} from './model';
 import {scheduleTask} from '../../tests/schedule-fixture';
 const today='2026-11-14';
 it.each([['2026-11-13','期限超過 1日'],['2026-11-10','期限超過 4日'],['2026-11-14','期限当日'],['2026-11-17','期限接近 あと3日'],['2026-11-18',null]])('uses the existing deadline computation: %s',(day,label)=>{
- const t={...scheduleTask,planning:{...emptyPlan(),deadline:day}},a=taskLearningAlert(t,null,DEFAULT_CALENDAR,today),before=structuredClone(t);
+ const t={...scheduleTask,unit:'第13回',planning:{...emptyPlan(),deadline:day}},a=taskLearningAlert(t,null,DEFAULT_CALENDAR,today),before=structuredClone(t);
  expect(deadlineLabel(a)?.text??null).toBe(label);expect(t).toEqual(before);
  if(label)expect(deadlineLabel(a)?.description).toContain('期限日：'+day);
 });

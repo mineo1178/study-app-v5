@@ -198,7 +198,11 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
    wbs:wbs?{...wbs.report,events:calendar.events.filter(event=>!event.cancelled).length,seedValidated:!!checkedWbs,
     plannedSteps:evaluation.placements.reduce((sum,placement)=>sum+placement.days.length,0)+evaluation.options.reduce((sum,option)=>sum+option.kept.length,0)}:null,
    replanEvaluation:{id:evaluation.fingerprint,capacities:evaluation.capacities,available:evaluation.data.available,
-    eligibleTasks:evaluation.eligibleTasks,capacityDays:evaluation.capacityDays,placeable:evaluation.placements.length,tasks:evaluation.diagnostics},
+    eligibleTasks:evaluation.eligibleTasks,capacityDays:evaluation.capacityDays,placeable:evaluation.placements.length,tasks:evaluation.diagnostics,
+    ...(!apply?{changes:checkedWbs?.candidate.items.map(item=>({
+     taskId:item.taskId,unit:item.unit,before:currentItems.get(item.taskId)?.tutor?.steps??[],after:item.tutor?.steps??[],
+    }))??[]}:{}),
+   },
   };
   if(apply&&(!priorReport||productionWrites>0||newlyRegistered.length||changedTasks.length||replanEvents.length||replanRequest||priorReport.source?.sha256!==ready?.manifest.sha256)){
    const history=resolve(stateDir,'reports');

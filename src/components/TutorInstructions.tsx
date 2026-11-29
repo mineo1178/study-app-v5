@@ -80,7 +80,7 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guid
     {!guided && <>
       <p>{task.materialName} ／ {task.title}</p>
       <p>範囲 {plan.scope ?? '未確認'}</p>
-      {plan.wbs && <p>着手・完了の見込み {plan.wbs.startDay} 〜 {plan.wbs.targetDay}（目安）</p>}
+      {plan.steps.length > 0 && <p>配置済みの工程 {plan.steps[0].day} 〜 {plan.steps.at(-1)!.day}</p>}
       {plan.recoveryDeadline && <p className="sheet-deadline-badge sheet-deadline-overdue">期限後の回復予定（確定期限 {plan.recoveryDeadline}）</p>}
     </>}
     {!guided && steps.length > 0 && <ul>{steps.map((step, index) => <li key={index}>

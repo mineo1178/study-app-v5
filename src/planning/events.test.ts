@@ -1,5 +1,5 @@
 import {it,expect} from 'vitest';
-import {DEFAULT_CALENDAR,automaticDeadline,automaticOverdue,emptyEventStore,parseEventCalendar,parseEventStore,prepareEventImport,visibleEvents,type EventCalendar} from './events';
+import {DEFAULT_CALENDAR,automaticDeadline,automaticOverdue,emptyEventStore,parseEventCalendar,parseEventStore,prepareEventImport,roundStudyStart,testStudyDeadline,visibleEvents,type EventCalendar} from './events';
 import {scheduleTask,scheduleFixture} from '../../tests/schedule-fixture';
 import {ganttRows,taskCounts} from './gantt-grid';
 
@@ -17,10 +17,30 @@ it('uses explicit deadlines before next lessons; observes changed classes and ca
  c.deadlines.push({...c.deadlines[0],unit:'第13回',day:'2026-11-24'});expect(automaticDeadline('第13回',c).day).toBe('2026-11-24');
  c.deadlines.pop();c.events[1].cancelled=true;expect(automaticDeadline('第13回',c).day).toBeNull();
 });
-it('does not infer weekly tests or deadlines without evidence; test-only capacity is provisional',()=>{
+it('uses the confirmed Saturday cutoff independently of capacity and avoids inferring missing events',()=>{
  const c=calendar();expect(visibleEvents(c).map(e=>e.day)).toEqual(['2026-11-21']);expect(automaticDeadline('第13回',c)).toMatchObject({day:null,confirmed:false});
- c.events=[{...c.events[0],rounds:['第13回'],day:'2026-12-05'}];expect(automaticDeadline('第13回',c,{'2026-12-04':60,'2026-12-05':90})).toMatchObject({day:'2026-12-04',confirmed:false});
- expect(automaticOverdue([{...scheduleTask,unit:'第13回'}],c,[],'2026-12-06')).toEqual([]);
+ c.events=[{...c.events[0],rounds:['第13回','第14回'],day:'2026-12-05'}];
+ for(const unit of ['第13回','第14回'])expect(automaticDeadline(unit,c,{'2026-12-04':60,'2026-12-05':90})).toMatchObject({day:'2026-12-03',confirmed:true});
+ expect(automaticOverdue([{...scheduleTask,unit:'第13回'}],c,[],'2026-12-06')).toHaveLength(1);
+ expect(roundStudyStart('第15回',c)).toBeNull();
+ c.events.push({...lesson(),day:'2026-12-04',rounds:['第15回'],nextLessonFor:['第14回']});
+ expect(roundStudyStart('第15回',c)).toBe('2026-12-04');
+ expect(roundStudyStart('第16回',c)).toBeNull();
+});
+it.each([
+ ['karite','2027-01-16','2027-01-14'],['karite','2027-01-17','2027-01-14'],
+ ['placement','2027-01-24','2027-01-21'],['placement','2027-01-23','2027-01-21'],
+ ['karite','2027-01-13','2027-01-12'],['placement','2027-01-14','2027-01-13'],
+] as const)('uses the last permitted cutoff for %s on %s',(kind,day,deadline)=>{
+ const c=calendar(),event={...c.events[0],kind,day,rounds:['第18回','第19回']};
+ c.events=[event];
+ expect(testStudyDeadline(event)).toBe(deadline);
+ expect(automaticDeadline('第18回',c).day).toBe(deadline);
+ expect(automaticDeadline('第19回',c).day).toBe(deadline);
+ c.deadlines.push({...c.deadlines[0],unit:'第19回',day:'2027-01-25'});
+ expect(automaticDeadline('第19回',c)).toMatchObject({day:deadline,review:expect.stringContaining('要確認')});
+ c.deadlines.at(-1)!.day='2027-01-11';
+ expect(automaticDeadline('第19回',c)).toMatchObject({day:'2027-01-11'});
 });
 it('rejects unconfirmed/invalid events, duplicate IDs and same-day natural duplicates',()=>{
  const c=calendar();for(const patch of [{confirmed:false},{day:'2026-02-30'},{source:''},{rounds:['13']},{nextLessonFor:['第12回']}])expect(()=>parseEventCalendar(JSON.stringify({...c,events:[{...c.events[0],...patch}]}))).toThrow();

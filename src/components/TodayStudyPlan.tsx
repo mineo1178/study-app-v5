@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import type { PlanningTask } from '../planning/model';
 import type { LearningSchedule } from '../planning/schedule';
 import { nextSavedStudy, todayStudyChoices } from '../planning/study-pacemaker';
+import { confirmedStudyTests, DEFAULT_CALENDAR, roundStudyStart } from '../planning/events';
 import { tutorPhaseNames, type TutorPhase } from '../planning/tutor-workflow';
 import { SUBJECTS } from '../review/model';
 import './ChildStudy.css';
@@ -51,9 +52,11 @@ export function TodayStudyPlan({ tasks, plan, today, capacity, capacityLoading, 
   const { due, manual, carryover, recommendations, next, reviewTomorrow, deferred } = useMemo(() =>
     todayStudyChoices(tasks, plan, today), [tasks, plan, today]);
   const hasWbs = due.some(({ tutor }) => tutor.wbs);
-  const calculation = plan?.items.flatMap(item => {
+  const calendar = plan?.calendar ?? DEFAULT_CALENDAR;
+  const calculation = confirmedStudyTests(calendar).some(event => event.day === today) ? undefined : plan?.items.flatMap(item => {
     const task = tasks.find(task => task.id === item.taskId);
-    const hints = item.tutor?.wbs?.calculation && task?.status !== 'completed'
+    const start = task ? roundStudyStart(task.unit, calendar) : null;
+    const hints = item.tutor?.wbs?.calculation && task?.status !== 'completed' && (!start || today >= start)
       ? item.tutor.wbs.hints.filter(hint => hint.day === today) : [];
     return task && hints.length ? [{ task, hints }] : [];
   }).sort((a, b) => Number(b.hints.some(hint => hint.phase === 'exercise')) - Number(a.hints.some(hint => hint.phase === 'exercise')))[0];
@@ -93,10 +96,11 @@ export function TodayStudyPlan({ tasks, plan, today, capacity, capacityLoading, 
   const date = new Date(today + 'T00:00:00+09:00').toLocaleDateString('ja-JP', {
     timeZone: 'Asia/Tokyo', month: 'long', day: 'numeric', weekday: 'long',
   });
-  const tutorCard = ({ task, tutor, state, steps, reserve, remaining }: typeof entries[number]) => {
+  const tutorCard = ({ task, tutor, state, steps, deadline, reserve, remaining }: typeof entries[number]) => {
     const phase = state.phases[0];
     const minutes = steps.filter(step => step.day === today && step.phase === phase).reduce((sum, step) => sum + step.minutes, 0);
     const notes = [
+      deadline && today > deadline ? '期限後の回復学習' : null,
       overCapacity.has(task.id) ? '学習枠超過・再計画待ち' : remaining && tutor.wbs?.priority !== 'P3' ? '日付のない残りの工程は再計画待ち' : null,
       reserve ? '採点結果次第で解き直し' : null,
     ].filter((note): note is string => !!note);
@@ -150,8 +154,9 @@ export function TodayStudyPlan({ tasks, plan, today, capacity, capacityLoading, 
         <h3>次のおすすめ</h3>
         <p>日付が決まっていない学習候補です。</p>
         <ol className="child-cards today-study-list">
-          {recommendations.map(({ task, state, tutor, remaining }) =>
+          {recommendations.map(({ task, state, tutor, remaining, deadline }) =>
             <StudyCard key={task.id} task={task} phase={state.phases[0]} minutes={remaining.find(step => step.phase === state.phases[0])?.minutes}
+              notes={deadline && today > deadline ? ['期限後の回復学習'] : undefined}
               scopes={tutor?.scope ? [tutor.scope] : undefined} onOpen={() => onOpen(task.id, true)} />)}
         </ol>
       </section>}

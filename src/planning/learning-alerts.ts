@@ -2,20 +2,24 @@ import {automaticDeadline,type EventCalendar} from './events';
 import {ganttLag} from './gantt-lag';
 import {validDay,type PlanningTask} from './model';
 import type {LearningSchedule} from './schedule';
+import {tutorDeadlineReview,tutorDeadlines} from './schedule-sync';
 
 export function taskDeadline(task:PlanningTask,plan:LearningSchedule|null,calendar:EventCalendar){
  const item=plan?.items.find(i=>i.taskId===task.id&&i.unit===task.unit&&i.subject===task.subject);
  const result=(day:string,source:string,scope:'task'|'round',confirmed=true)=>({day,source,scope,confirmed});
- if(task.planning?.deadline&&validDay(task.planning.deadline))return result(task.planning.deadline,'課題に明示された締切','task');
- if(item?.deadline&&validDay(item.deadline))return result(item.deadline,'採用済み計画の課題別締切','task');
+ const [day]=tutorDeadlines(task,plan,item,calendar);
+ const review=day?tutorDeadlineReview(task,plan,item,calendar):'';
+ const source=(basis:string)=>review?basis+'／'+review:basis;
+ if(day&&day===task.planning?.deadline)return result(day,source('課題に明示された締切'),'task');
+ if(day&&day===item?.deadline)return result(day,source('採用済み計画の課題別締切'),'task');
  const explicit=calendar.deadlines.find(d=>d.unit===task.unit&&d.confirmed);
- if(explicit)return result(explicit.day,task.unit+'の正式完了期限：'+explicit.source,'round');
- const scope=plan?.scope.find(s=>s.unit===task.unit&&s.subjects.some(subject=>subject===task.subject));
- if(scope?.deadline&&validDay(scope.deadline))return result(scope.deadline,'採用済み計画の回別締切','round');
+ if(day&&explicit?.day===day)return result(day,source(task.unit+'の正式完了期限：'+explicit.source),'round');
+ const automatic=automaticDeadline(task.unit,calendar);
+ if(day&&day===automatic.day)return result(day,source(automatic.basis),'round');
+ if(day)return result(day,source('採用済み計画の回別締切'),'round');
  const manual=task.planning?.wbs?.endDay||task.planning?.endDay;
  if(manual&&validDay(manual))return result(manual,'手動設定した終了予定日','task');
  if(item?.endDay&&validDay(item.endDay))return result(item.endDay,'採用済み計画の終了予定日','task');
- const automatic=automaticDeadline(task.unit,calendar,plan?.capacities);
  return {day:automatic.day,confirmed:automatic.confirmed,source:automatic.basis,scope:'round' as const};
 }
 export function taskLearningAlert(task:PlanningTask,plan:LearningSchedule|null,calendar:EventCalendar,today:string){
