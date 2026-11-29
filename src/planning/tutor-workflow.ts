@@ -18,11 +18,19 @@ export type TutorEstimate = {
   conditional: boolean;
 };
 export type TutorStep = TutorEstimate & { day: string };
+export type TutorWbs = {
+  priority: 'P1' | 'P2' | 'P3';
+  startDay: string;
+  targetDay: string;
+  hints: { phase: TutorPhase; day: string; minutes: number; instruction: string }[];
+  calculation?: true;
+};
 export type TutorPlan = {
   steps: TutorStep[];
   scope: string | null;
   remaining?: TutorEstimate[];
   recoveryDeadline?: string;
+  wbs?: TutorWbs;
 };
 type Assessment = { at: number; count: number; questions: string[] };
 export type TutorProgress = {

@@ -12,9 +12,10 @@ import {AUTO_SCHEDULE_ID,isScheduleSyncState} from '../../src/planning/schedule-
 import {mergeTutorSchedule,type SyncTask} from '../../src/planning/schedule-sync';
 import {openScheduleAuth} from './auth';
 import {publishReady,readReady,writeJsonAtomic} from './manifest';
-import {detectReplan,handleReplan,replanSnapshot,trackedReplanRounds,tutorInput,type PriorReport} from './replan';
+import {detectReplan,handleReplan,replanSnapshot,trackedReplanRounds,tutorInput,validateTutorPlan,type PriorReport} from './replan';
+import {reconcileWbs} from './wbs';
 
-type Config={project:string;family:string;uid:string;apiKey:string;integrationRoot:string;calendarFile?:string};
+type Config={project:string;family:string;uid:string;apiKey:string;integrationRoot:string;calendarFile?:string;wbsFile?:string;wbsObservedAt?:string};
 type TaskStamp={name:string;createTime:string;updateTime:string;fields?:{_writeVersion?:{integerValue?:string}}};
 type LiveTask=PlanningTask&{_writeVersion?:number;_deletion?:unknown};
 const bindingPart=(v:unknown)=>typeof v==='string'&&/^[\w-]{1,128}$/.test(v);
@@ -101,6 +102,8 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
   const [rows,stamps]=await Promise.all([activeTasks(db,family),taskStamps(config,await user.getIdToken())]);
   const tasks=recordedTasks(rows,stamps),rawTasks=new Map(rows.map(r=>[r.id,r.raw]));
   const calendar=await readCalendar(config);
+  const wbsRaw=config.wbsFile?await readFile(config.wbsFile,'utf8'):null;
+  const wbs=wbsRaw===null?undefined:reconcileWbs(wbsRaw,tasks,Date.parse(config.wbsObservedAt!));
   const apply=mode==='apply';
   const fence:ScheduleSyncFence={
    pointer:pointer??null,previous,next:{
@@ -166,19 +169,24 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
   const tracked=await trackedReplanRounds(stateDir,priorReport,replanEvents);
   const replanRounds=[...new Set([...tracked,...tasks.map(({task})=>task.unit)])].sort();
   const replanInput={current:productionWrites===4?result!.plan:current,previous:result?.state??previous,
-    tasks,calendar,binding:owner.binding,today,observedAt:now,confirmedCapacities:confirmedCapacities(capacity.data()?.capacities),
+    tasks,calendar,wbs:wbs?.plans,binding:owner.binding,today,observedAt:now,confirmedCapacities:confirmedCapacities(capacity.data()?.capacities),
     autoRevision:Math.max(Number(ledger.data()?.revision??0),productionWrites===4?result?.plan?.revision??0:0)};
   const evaluation=tutorInput(replanInput,replanRounds);
+  const checkedWbs=!apply&&wbs&&(evaluation.placements.length>0||evaluation.calendarChanged)
+   ?validateTutorPlan(replanInput,evaluation,evaluation.placements,ready?.source.planId??current?.planId??AUTO_SCHEDULE_ID,
+    Math.max(ready?.source.revision??0,previous?.source?.revision??0,current?.revision??0)+1,now)
+   :null;
   const request=apply?await handleReplan({root:config.integrationRoot,stateDir,executable:tutorCli,events:replanEvents,
    rounds:replanRounds,source:ready?.source,input:replanInput,available:evaluation,
    stillCurrent:async()=>{
-    const [freshHead,freshCapacity,freshStamps,latestReady,freshCalendar]=await Promise.all([
+    const [freshHead,freshCapacity,freshStamps,latestReady,freshCalendar,freshWbs]=await Promise.all([
      getDocFromServer(root),getDocFromServer(scheduleCapacityRef(db,family,uid)),
      taskStamps(config,await user.getIdToken()),readReady(config.integrationRoot),readCalendar(config),
+     config.wbsFile?readFile(config.wbsFile,'utf8'):null,
     ]);
     return getJstDay(Date.now())===today&&canonical(freshHead.data()??null)===canonical(mergedPointer)&&
      canonical(freshCapacity.data())===canonical(capacity.data())&&canonical(latestReady?.manifest)===canonical(ready?.manifest)&&
-     hash([...freshStamps].sort())===hash([...stamps].sort())&&canonical(calendar)===canonical(freshCalendar);
+     hash([...freshStamps].sort())===hash([...stamps].sort())&&canonical(calendar)===canonical(freshCalendar)&&wbsRaw===freshWbs;
    },
   }):null;
   const replanRequest=request?.duplicate?null:request;
@@ -187,6 +195,8 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
    source:ready?.manifest??null,state:result?.state??(manifestError?fence.next:previous??fence.next),minutes:result?.minutes??{},
    newRounds,newlyRegistered,changedTasks,unplaced:result?.unplaced??[],classifications:result?.classifications??[],
    replan:result?.classifications.filter(r=>['unplaced','waiting','held'].includes(r.outcome))??[],snapshot,replanEvents,replanRequest,replanRounds,
+   wbs:wbs?{...wbs.report,events:calendar.events.filter(event=>!event.cancelled).length,seedValidated:!!checkedWbs,
+    plannedSteps:evaluation.placements.reduce((sum,placement)=>sum+placement.days.length,0)+evaluation.options.reduce((sum,option)=>sum+option.kept.length,0)}:null,
    replanEvaluation:{id:evaluation.fingerprint,capacities:evaluation.capacities,available:evaluation.data.available,
     eligibleTasks:evaluation.eligibleTasks,capacityDays:evaluation.capacityDays,placeable:evaluation.placements.length,tasks:evaluation.diagnostics},
   };
@@ -219,6 +229,10 @@ async function main(){
  if(!config||config.project!=='study-app-v5'||!bindingPart(config.family)||!bindingPart(config.uid)||
     !/^AIza[\w-]{30,}$/.test(config.apiKey)||!isAbsolute(config.integrationRoot)||config.calendarFile!==undefined&&(typeof config.calendarFile!=='string'||!isAbsolute(config.calendarFile))){
   throw Error('本番project・対象家族・既存利用者の同期設定を確認してください。');
+ }
+ if(config.wbsFile!==undefined&&(!isAbsolute(config.wbsFile)||typeof config.wbsObservedAt!=='string'||
+   !Number.isFinite(Date.parse(config.wbsObservedAt))||Date.parse(config.wbsObservedAt)>Date.now())){
+  throw Error('家庭教師WBSの絶対パスと、根拠にした本番読取時刻を確認してください。');
  }
  const stateDir=resolve(config.integrationRoot,'04_private','schedule-sync');
  const tutorCli=args[0];

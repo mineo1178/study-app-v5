@@ -62,7 +62,9 @@ function heldReason(entry:SyncTask,item:ScheduleItem,old:ScheduleItem|undefined,
   if(canonical({...item,tutor:undefined})!==canonical({...base,tutor:undefined}))return '確定予定・範囲・期限・目標の元設定を保持';
   const state=tutorWorkflow(task);
   const phases=[...new Set([...item.tutor.steps,...item.tutor.remaining??[]].map(step=>step.phase))];
-  if(phases.some((phase,index)=>phase!==state.phases[index])||!phases.length&&!old?.tutor||
+  const calculation=item.tutor.wbs?.calculation===true;
+  if(calculation&&(!isCalculationTask(task)||phases.length))return '毎日計算は既存の計算記録を使用';
+  if(phases.some((phase,index)=>phase!==state.phases[index])||!phases.length&&!old?.tutor&&!calculation||
      item.tutor.remaining&&phases.length!==state.phases.length||
      item.tutor.remaining?.some(step=>step.conditional!==(step.phase==='correction'&&state.count===null))||
      item.tutor.steps.some(step=>step.day===state.deferredDay||step.conditional!==(step.phase==='correction'&&state.count===null)||
@@ -90,6 +92,7 @@ function heldReason(entry:SyncTask,item:ScheduleItem,old:ScheduleItem|undefined,
 
 export function mergeTutorSchedule(input:SyncInput){
  const {candidate,current,source,previous,tasks,binding,today,now}=input;
+ if(candidate.calendar&&canonical(candidate.calendar)!==canonical(input.calendar))throw Error('家庭教師のイベント参照が変更されています。');
  const currentVersion=versionId(current);
  const replay=previous?.source?.revision===source.revision;
  const capacityOnly=!candidate.items.length;
@@ -163,7 +166,8 @@ export function mergeTutorSchedule(input:SyncInput){
  const confirmedCapacityDays=[...confirmedDays].sort();
  const capacityChanged=canonical(capacities)!==canonical(oldCapacities)||
   canonical(confirmedCapacityDays)!==canonical(oldConfirmedDays);
- const savePlan=changed.length>0||capacityOnly&&!replay&&capacityChanged;
+ const calendarChanged=!!candidate.calendar&&canonical(current?.calendar)!==canonical(candidate.calendar);
+ const savePlan=changed.length>0||!replay&&(calendarChanged||capacityOnly&&capacityChanged);
  if(savePlan){
   const booked=bookedScheduleMinutes(tasks.map(entry=>entry.task),nextItems.values());
   for(const day of capacityDays){
@@ -186,6 +190,7 @@ export function mergeTutorSchedule(input:SyncInput){
   baseVersion:currentVersion,generatedAt:new Date(now).toISOString(),accountBinding:binding,
   provisional:candidate.provisional||!!current?.provisional,notes:candidate.notes,gaps:candidate.gaps,
   scope,capacities,...(confirmedCapacityDays.length?{confirmedCapacityDays}:{}),items:[...nextItems.values()],sync:{source,decisions},
+  ...(candidate.calendar||current?.calendar?{calendar:candidate.calendar??current?.calendar}:{}),
   ...(current?.proposalImport?{proposalImport:current.proposalImport}:{}),
  }:null;
  const plan=merged?prepareScheduleFile(JSON.stringify(merged),tasks.map(e=>e.task),current,binding,true).plan:null;
@@ -208,3 +213,4 @@ export function mergeTutorSchedule(input:SyncInput){
  }
  return {plan,state,classifications,unplaced,changed,minutes:appliedMinutes};
 }
+import {isCalculationTask} from '../daily-calculation-view';

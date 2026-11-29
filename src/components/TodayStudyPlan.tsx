@@ -47,8 +47,22 @@ export function TodayStudyPlan({ tasks, plan, today, capacity, capacityLoading, 
 }) {
   const { due, manual, carryover, recommendations, next, reviewTomorrow, deferred } = useMemo(() =>
     todayStudyChoices(tasks, plan, today), [tasks, plan, today]);
+  const hasWbs = due.some(({ tutor }) => tutor.wbs);
+  const calculation = plan?.items.flatMap(item => {
+    const task = tasks.find(task => task.id === item.taskId);
+    const hints = item.tutor?.wbs?.calculation && task?.status !== 'completed'
+      ? item.tutor.wbs.hints.filter(hint => hint.day === today) : [];
+    return task && hints.length ? [{ task, hints }] : [];
+  }).sort((a, b) => Number(b.hints.some(hint => hint.phase === 'exercise')) - Number(a.hints.some(hint => hint.phase === 'exercise')))[0];
+  const orderedDue = hasWbs
+    ? [...due].sort((a, b) => (a.tutor.wbs?.priority ?? 'P2').localeCompare(b.tutor.wbs?.priority ?? 'P2'))
+    : due;
+  const required = hasWbs ? orderedDue.filter(({ tutor }) => tutor.wbs?.priority !== 'P3')
+    .slice(0, Math.max(0, 4 - manual.length - Number(!!calculation))) : orderedDue;
+  const optional = orderedDue.filter(entry => !required.includes(entry));
+  const conditional = orderedDue.filter(({ steps, state }) => state.count === null && steps.some(step => step.day === today && step.conditional));
   const paused = capacity === 0;
-  const hasToday = due.length > 0 || manual.length > 0;
+  const hasToday = due.length > 0 || manual.length > 0 || !!calculation;
   const fallbackReady = !capacityLoading && (!loading || tasks.length > 0);
   const showCarryover = fallbackReady && carryover.length > 0;
   const showRecommendations = fallbackReady && recommendations.length > 0;
@@ -60,6 +74,13 @@ export function TodayStudyPlan({ tasks, plan, today, capacity, capacityLoading, 
   const date = new Date(today + 'T00:00:00+09:00').toLocaleDateString('ja-JP', {
     timeZone: 'Asia/Tokyo', month: 'long', day: 'numeric', weekday: 'long',
   });
+  const tutorCard = ({ task, tutor, state, steps }: typeof due[number]) => {
+    const phase = state.phases[0];
+    const minutes = steps.filter(step => step.day === today && step.phase === phase).reduce((sum, step) => sum + step.minutes, 0);
+    return <StudyCard key={task.id} task={task} phase={phase} minutes={minutes}
+      scopes={tutor.scope ? [tutor.scope] : undefined} retry={phase === 'review' && !!state.retryDay && state.retryDay >= today}
+      onOpen={() => onOpen(task.id)} />;
+  };
 
   return <section className="child-study today-study-plan" aria-label="今日の学習プラン">
     <header className="child-heading">
@@ -69,19 +90,25 @@ export function TodayStudyPlan({ tasks, plan, today, capacity, capacityLoading, 
     {error && <p role="status">保存されている学習内容を表示しています。</p>}
     {paused ? <p className="child-finished">今日はお休みです。</p> : <>
       {!hasToday && !fallbackReady && <p role="status">今日の予定を確認しています…</p>}
-      {hasToday && <section aria-label="今日の予定" className="today-study-group">
-        <h3>今日の予定</h3>
+      {(required.length > 0 || manual.length > 0 || calculation) && <section aria-label="今日の予定" className="today-study-group">
+        <h3>{hasWbs || calculation ? '必須' : '今日の予定'}</h3>
         <ol className="child-cards today-study-list">
-          {due.map(({ task, tutor, state, steps }) => {
-            const phase = state.phases[0];
-            const minutes = steps.filter(step => step.day === today && step.phase === phase).reduce((sum, step) => sum + step.minutes, 0);
-            return <StudyCard key={task.id} task={task} phase={phase} minutes={minutes}
-              scopes={tutor.scope ? [tutor.scope] : undefined} retry={phase === 'review' && !!state.retryDay && state.retryDay >= today}
-              onOpen={() => onOpen(task.id)} />;
-          })}
+          {required.map(tutorCard)}
           {manual.map(({ task, scopes, knownMinutes }) =>
             <StudyCard key={task.id} task={task} scopes={scopes} minutes={knownMinutes} onOpen={() => onOpen(task.id)} />)}
+          {calculation && <li className="child-card min-w-0">
+            <h4>毎日計算 {calculation.task.title}</h4>
+            {calculation.hints.map(hint => <p key={hint.phase}>{tutorPhaseNames[hint.phase]} 約{hint.minutes}分。{hint.instruction}</p>)}
+            <button type="button" className="child-start" onClick={() => onOpen(calculation.task.id)}>毎日計算を開く</button>
+          </li>}
         </ol>
+      </section>}
+      {optional.length > 0 && <section aria-label="余裕があれば" className="today-study-group">
+        <h3>余裕があれば</h3><ol className="child-cards today-study-list">{optional.map(tutorCard)}</ol>
+      </section>}
+      {conditional.length > 0 && <section aria-label="採点結果次第" className="today-study-group">
+        <h3>採点結果次第</h3><p>まちがいがあったときの解き直し枠です。</p>
+        <ul>{conditional.map(({ task }) => <li key={task.id}>{task.title}</li>)}</ul>
       </section>}
       {showCarryover && <section aria-label="持ち越し" className="today-study-group">
         <h3>持ち越し</h3>
@@ -91,7 +118,7 @@ export function TodayStudyPlan({ tasks, plan, today, capacity, capacityLoading, 
               scopes={tutor.scope ? [tutor.scope] : undefined} onOpen={() => onOpen(task.id)} />)}
         </ol>
       </section>}
-      {showRecommendations && <section aria-label="次のおすすめ" className="today-study-group">
+      {!calculation && showRecommendations && <section aria-label="次のおすすめ" className="today-study-group">
         <h3>次のおすすめ</h3>
         <p>日付が決まっていない学習候補です。</p>
         <ol className="child-cards today-study-list">

@@ -8,6 +8,7 @@ import { oldItem } from '../src/planning/official-schedule';
 import { getJstDay } from '../src/review/model';
 import { addDays } from '../src/planning/model';
 import { scheduleFixture, scheduleTask } from './schedule-fixture';
+import { DEFAULT_CALENDAR } from '../src/planning/events';
 
 const project = 'demo-study-hotfix';
 const family = 'hotfix-study-family';
@@ -114,11 +115,38 @@ export async function applyTutorCandidate(ready: {
   const { current, binding, tasks, confirmedCapacities, today, autoRevision } = snapshot;
   const previous = snapshot.previous as Parameters<typeof mergeTutorSchedule>[0]['previous'];
   const result = mergeTutorSchedule({ ...ready, current, previous, binding, tasks, confirmedCapacities, today,
-    autoRevision, now: Date.now(), targetRounds: ready.manifest.rounds });
+    autoRevision, now: Date.now(), targetRounds: ready.manifest.rounds, calendar: ready.candidate.calendar });
   if (!result.plan) throw Error('Candidate did not merge: ' + JSON.stringify(result.classifications));
   await importSchedule(db, family, { uid, binding, active: () => true }, result.plan, {
     pointer: snapshot.pointer, previous, next: result.state, capacities: snapshot.capacity,
     taskDigests: new Map(result.plan.items.map(item => [item.taskId, canonical(snapshot.records[item.taskId])])),
   });
   return result.changed.map(item => item.taskId);
+}
+
+export async function publishBrowserWbsPlan() {
+  const { today, tasks, binding, observedAt, pointer } = await tutorSnapshot();
+  const tomorrow = addDays(today, 1), checkDay = addDays(today, 2);
+  const task = tasks.find(row => row.task.id === 'tutor-fixture-new')!.task;
+  const item = oldItem(task);
+  const step = { phase: 'exercise' as const, day: today, minutes: 9, estimated: true, conditional: false };
+  const date = new Date(observedAt).toISOString();
+  const calendar = { ...DEFAULT_CALENDAR, events: [...DEFAULT_CALENDAR.events, {
+    eventId: 'wbs-test-event', kind: 'other' as const, name: '追加の模試案内', label: '模試案内',
+    day: tomorrow, rounds: [], source: 'テスト用イベント', confirmed: true, updatedAt: date,
+  }] };
+  const candidate = { ...scheduleFixture(), planId: pointer!.planId, revision: 10, baseVersion: pointer!.versionId,
+    generatedAt: date, accountBinding: binding, calendar, scope: [{ unit: item.unit, subjects: [item.subject], deadline: null }],
+    // Reproduce a widened, current deadline for the synthetic preview only by keeping the actionable phase on day one.
+    capacities: { [today]: 120 },
+    items: [{ ...item, tutor: { scope: null, steps: [step],
+      remaining: [{ phase: 'grading' as const, minutes: 3, estimated: true, conditional: false },
+        { phase: 'correction' as const, minutes: 5, estimated: true, conditional: true },
+        { phase: 'check' as const, minutes: 4, estimated: true, conditional: false }],
+      wbs: { priority: 'P1' as const, startDay: today, targetDay: checkDay,
+        hints: [{ phase: step.phase, day: today, minutes: step.minutes, instruction: '図の同じ面にある点を結ぼう。' }] },
+    } }],
+  };
+  return applyTutorCandidate({ candidate, observedAt, manifest: { rounds: [item.unit] },
+    source: { planId: candidate.planId, revision: 10, baseVersion: candidate.baseVersion, digest: 'a'.repeat(64) } });
 }

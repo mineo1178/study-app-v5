@@ -3,13 +3,14 @@ import { oldItem,reconciliationErrors } from './official-schedule';
 import { parseProposalImport, type ProposalImport } from './official-schema';
 import {AUTO_SCHEDULE_ID,isSyncProvenance,type ScheduleSyncProvenance} from './schedule-sync-state';
 import { tutorPhaseNames, type TutorPlan } from './tutor-workflow';
+import { parseEventCalendar, type EventCalendar } from './events';
 import type { PlanningTask } from './model';
 import { difference, validDay } from './model';
 import { SUBJECTS, type Subject } from '../review/model';
 export type ScheduleRange = { id: string; label: string; units: number; minutes: number; day: string | null };
 export type ScheduleStage={phase:'first_and_marking'|'correction'|'final_check';day:string;minutes:number;conditional:boolean};
 export type ScheduleItem = { tutor?:TutorPlan; questionPlan?:QuestionPlan;questionGoalCandidate?:QuestionPlan; stages?:ScheduleStage[]; taskId: string; unit: string; subject: Subject; category: string; materialName: string; materialId: string; title: string; endDay: string | null; deadline: string | null; ranges: ScheduleRange[]; dailyWork: Record<string,{units:number;minutes:number}>; baseline: { basisStatus?:'unmeasured'|'measured_work'; id:string; targetDay:string|null; daily:Record<string,number>; evidence:{provisional:boolean;historyCount:number;estimatedMinutes:number|null;method:string;conditions:string[];manualAdjustmentMinutes:number|null;historyRefs?:string[]} } };
-export type LearningSchedule = { sync?:ScheduleSyncProvenance; baseVersion?:string|null; proposalImport?:ProposalImport; schemaVersion:'learning-schedule/1'; planId:string; revision:number; generatedAt:string; accountBinding:string|null; provisional:boolean; notes:string[]; gaps:string[]; scope:{unit:string;subjects:Subject[];deadline:string|null}[]; capacities:Record<string,number>; confirmedCapacityDays?:string[]; items:ScheduleItem[] };
+export type LearningSchedule = { calendar?:EventCalendar; sync?:ScheduleSyncProvenance; baseVersion?:string|null; proposalImport?:ProposalImport; schemaVersion:'learning-schedule/1'; planId:string; revision:number; generatedAt:string; accountBinding:string|null; provisional:boolean; notes:string[]; gaps:string[]; scope:{unit:string;subjects:Subject[];deadline:string|null}[]; capacities:Record<string,number>; confirmedCapacityDays?:string[]; items:ScheduleItem[] };
 export type ScheduleActual = { done:boolean; graded:boolean; corrected:boolean; actualDay:string|null; recordedAt:number; label:string; units:number };
 const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const text=(v:unknown,max=200):v is string=>typeof v==='string'&&!!v.trim()&&v.length<=max;
@@ -24,11 +25,12 @@ export const MAX_SCHEDULE_BYTES=500000;
 export function parseSchedule(raw:string):LearningSchedule {
  if(new TextEncoder().encode(raw).length>MAX_SCHEDULE_BYTES)throw new Error('計画ファイルは500KBまでです。');
  let p:unknown;try{p=JSON.parse(raw);}catch{throw new Error('計画JSONの構文を確認してください。');}
- if(!obj(p)||!keys(p,['schemaVersion','planId','revision','generatedAt','accountBinding','provisional','notes','gaps','scope','capacities','confirmedCapacityDays','items','proposalImport','baseVersion','sync'])||p.schemaVersion!=='learning-schedule/1'||!scheduleId(p.planId)||!Number.isSafeInteger(p.revision)||Number(p.revision)<1||Number(p.revision)>1000000||!text(p.generatedAt,40)||!Number.isFinite(Date.parse(p.generatedAt))||(p.accountBinding!==null&&!(typeof p.accountBinding==='string'&&/^[a-f0-9]{64}$/.test(p.accountBinding)))||typeof p.provisional!=='boolean'||!strings(p.notes)||!strings(p.gaps)||!Array.isArray(p.scope)||!p.scope.length||p.scope.length>20||!obj(p.capacities)||Object.keys(p.capacities).length>366||!Array.isArray(p.items)||p.items.length>100)throw new Error('schemaVersion・planId・revision・対象・学習可能時間を確認してください。');
+ if(!obj(p)||!keys(p,['schemaVersion','planId','revision','generatedAt','accountBinding','provisional','notes','gaps','scope','capacities','confirmedCapacityDays','items','proposalImport','baseVersion','sync','calendar'])||p.schemaVersion!=='learning-schedule/1'||!scheduleId(p.planId)||!Number.isSafeInteger(p.revision)||Number(p.revision)<1||Number(p.revision)>1000000||!text(p.generatedAt,40)||!Number.isFinite(Date.parse(p.generatedAt))||(p.accountBinding!==null&&!(typeof p.accountBinding==='string'&&/^[a-f0-9]{64}$/.test(p.accountBinding)))||typeof p.provisional!=='boolean'||!strings(p.notes)||!strings(p.gaps)||!Array.isArray(p.scope)||!p.scope.length||p.scope.length>20||!obj(p.capacities)||Object.keys(p.capacities).length>366||!Array.isArray(p.items)||p.items.length>100)throw new Error('schemaVersion・planId・revision・対象・学習可能時間を確認してください。');
  if(p.sync!==undefined&&!isSyncProvenance(p.sync))throw Error('同期元と適用根拠を確認してください。');
+ if(p.calendar!==undefined)parseEventCalendar(JSON.stringify(p.calendar));
  if(p.scope.some(s=>!obj(s)||!keys(s,['unit','subjects','deadline'])||!text(s.unit,100)||!Array.isArray(s.subjects)||!s.subjects.length||s.subjects.some(v=>typeof v!=='string'||!Object.hasOwn(SUBJECTS,v))||!day(s.deadline)))throw new Error('対象の回・教科・締切の形式が不正です。');
  if(Object.entries(p.capacities).some(([d,m])=>!validDay(d)||!Number.isInteger(m)||!num(m,0,1440)))throw new Error('学習可能時間は日付ごとの0〜1440分で指定してください。');
- if(!p.items.length&&!p.proposalImport&&!Object.keys(p.capacities).length)throw new Error('課題または訂正する学習可能時間を指定してください。');
+ if(!p.items.length&&!p.proposalImport&&!p.calendar&&!Object.keys(p.capacities).length)throw new Error('課題または訂正する学習可能時間を指定してください。');
  const capacities=p.capacities;
  if(p.confirmedCapacityDays!==undefined&&(!Array.isArray(p.confirmedCapacityDays)||new Set(p.confirmedCapacityDays).size!==p.confirmedCapacityDays.length||
     p.confirmedCapacityDays.some(d=>typeof d!=='string'||!Object.hasOwn(capacities,d))))throw new Error('確定学習枠の日付を確認してください。');
@@ -42,11 +44,18 @@ export function parseSchedule(raw:string):LearningSchedule {
   if(item.tutor!==undefined){
    const tutor=item.tutor,phases=['exercise','grading','correction','review','check'];
    if(!obj(tutor))throw Error(where+'家庭教師の工程を確認してください。');
-   const {steps:dated,recoveryDeadline:recovery}=tutor;
+   const {steps:dated,recoveryDeadline:recovery,wbs}=tutor;
    const validEstimate=(step:unknown)=>obj(step)&&typeof step.phase==='string'&&Object.hasOwn(tutorPhaseNames,step.phase)&&
     num(step.minutes,1,1440)&&Number.isInteger(step.minutes)&&typeof step.estimated==='boolean'&&
     typeof step.conditional==='boolean'&&(!step.conditional||step.phase==='correction');
-   if(!keys(tutor,['scope','steps','remaining','recoveryDeadline'])||!(tutor.scope===null||text(tutor.scope,200))||
+   if(wbs!==undefined&&(!obj(wbs)||!keys(wbs,['priority','startDay','targetDay','hints','calculation'])||
+      !['P1','P2','P3'].includes(String(wbs.priority))||typeof wbs.startDay!=='string'||!validDay(wbs.startDay)||
+      typeof wbs.targetDay!=='string'||!validDay(wbs.targetDay)||(wbs.calculation!==undefined&&wbs.calculation!==true)||
+      !Array.isArray(wbs.hints)||wbs.hints.length>30||wbs.hints.some(h=>!obj(h)||!keys(h,['phase','day','minutes','instruction'])||
+       !phases.includes(String(h.phase))||typeof h.day!=='string'||!validDay(h.day)||!Number.isInteger(h.minutes)||!num(h.minutes,1,1440)||
+       typeof h.instruction!=='string'||h.instruction.length>240)||
+      new Set(wbs.hints.map(h=>h.day+':'+h.phase)).size!==wbs.hints.length))throw Error(where+'家庭教師WBSの目安を確認してください。');
+   if(!keys(tutor,['scope','steps','remaining','recoveryDeadline','wbs'])||!(tutor.scope===null||text(tutor.scope,200))||
      !Array.isArray(dated)||dated.length>30||dated.some((step,index,steps)=>
       !obj(step)||!keys(step,['phase','day','minutes','estimated','conditional'])||!validEstimate(step)||
       typeof step.day!=='string'||!validDay(step.day)||

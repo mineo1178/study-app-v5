@@ -29,6 +29,12 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guid
     if (guided && next !== 'exercise') heading.current?.focus();
   }, [guided, next]);
   if (task.status === 'completed') return null;
+  if (plan.wbs?.calculation) return <section className="sheet-tutor-instructions" aria-label="家庭教師からの指示">
+    <h4>毎日計算 {task.title}</h4>
+    <ul>{plan.wbs.hints.filter(hint => !day || hint.day === day).map(hint =>
+      <li key={hint.day+hint.phase}>{hint.day} {tutorPhaseNames[hint.phase]} 約{hint.minutes}分。{hint.instruction}</li>)}</ul>
+    {onOpen && <button type="button" onClick={onOpen}>毎日計算を開く</button>}
+  </section>;
 
   async function save(action: TutorRecordAction) {
     setError('');
@@ -62,16 +68,21 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guid
     plan.remaining?.find(step => step.phase === next)?.minutes;
   const splitPhase = (next === 'exercise' || next === 'correction') &&
     (plan.steps.some(step => step.phase === next && step.day > today) || remaining.some(step => step.phase === next));
+  const wbsHints = plan.wbs?.hints.filter(hint => hint.phase === next) ?? [];
+  const guideDay = guided ? today : date;
+  const hint = wbsHints.find(entry => entry.day === guideDay) ?? wbsHints.find(entry => entry.day >= today) ?? wbsHints.at(-1);
   return <section className={`sheet-tutor-instructions${guided ? ' sheet-tutor-guided' : ''}`} aria-label="家庭教師からの指示">
     <h4 ref={heading} tabIndex={guided ? -1 : undefined}>{guided ? '次にやること' : '家庭教師からの指示' + (date ? '　' + date : '')}</h4>
     {!guided && <>
       <p>{task.materialName} ／ {task.title}</p>
       <p>範囲 {plan.scope ?? '未確認'}</p>
+      {plan.wbs && <p>着手・完了の見込み {plan.wbs.startDay} 〜 {plan.wbs.targetDay}（目安）</p>}
       {plan.recoveryDeadline && <p className="sheet-deadline-badge sheet-deadline-overdue">期限後の回復予定（確定期限 {plan.recoveryDeadline}）</p>}
     </>}
     {!guided && steps.length > 0 && <ul>{steps.map((step, index) => <li key={index}>
       <strong>{tutorPhaseNames[step.phase]}{step.conditional && state.count === null && '（予備枠）'}</strong>
       {' '}{step.minutes}分{step.estimated && '（仮見積）'}。{instructions[step.phase]}
+      {plan.wbs?.hints.filter(entry=>entry.phase===step.phase&&entry.day===step.day).map(entry=><p key={entry.phase}>{entry.instruction}</p>)}
     </li>)}</ul>}
     {!guided && (scheduled.length > 0 || remaining.length > 0 || unlisted.length > 0) && <details>
       <summary>予定済み工程と残工程</summary>
@@ -87,6 +98,11 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, guid
     {next ? <p><strong>{guided ? '' : '次にやること '}{tutorPhaseNames[next]}{guided && nextMinutes ? '（約' + nextMinutes + '分）' : ''}</strong>。{instructions[next]}</p> :
       <p>理解確認までできました。</p>}
     {guided && plan.scope && <p>範囲 {plan.scope}</p>}
+    {hint?.instruction && (guided || !steps.some(step=>step.phase===next&&step.day===hint.day)) && <p>{hint.instruction}</p>}
+    {!guided && !!plan.wbs?.hints.length && <details><summary>WBSの工程案</summary><ul>
+      {plan.wbs.hints.filter(entry=>state.phases.includes(entry.phase)||entry.phase==='review').map(entry=>
+        <li key={entry.day+entry.phase}>{entry.day} {tutorPhaseNames[entry.phase]} 約{entry.minutes}分。{entry.instruction}</li>)}
+    </ul></details>}
     {guided && timerPending && <p>先にタイマーを止めて、学習時間を保存しよう。</p>}
     {guided && deferred && <p>残ったところは次の学習プランに入ります。</p>}
     {guided && splitPhase && <p>範囲がまだ残っていたら、時間を保存して今日はここまでにしよう。</p>}

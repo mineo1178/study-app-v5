@@ -93,6 +93,42 @@ try {
   assert.ok(recorded.records['tutor-fixture-wrong'].planning.tutorProgress.correctedAt);
   assert.deepEqual(recorded.records['tutor-fixture-wrong'].history, snapshot.records['tutor-fixture-wrong'].history);
   assert.equal(recorded.pointer.revision, 9);
+  await mobile.getByRole('button', { name: 'タスク詳細を閉じる' }).tap();
+  await fixture(desktop, 'publishBrowserWbsPlan');
+  await group(desktop, '今日の予定').getByRole('heading', { name: '必須' }).waitFor();
+  const todayWbs = group(desktop, '今日の予定').getByRole('listitem').filter({ hasText: '初めての演習' });
+  await todayWbs.getByRole('button', { name: '学習を始める' }).click();
+  await guides(desktop).getByText('図の同じ面にある点を結ぼう。').waitFor();
+  await desktop.getByRole('button', { name: 'タスク詳細を閉じる' }).click();
+  for (const page of [desktop, mobile]) {
+    await plan(page).getByRole('button', { name: 'これからの予定' }).click();
+    const gantt = page.getByRole('region', { name: '学習スケジュール', exact: true });
+    await gantt.getByRole('button', { name: '全展開', exact: true }).click();
+    const row = gantt.locator('[data-grid-task="tutor-fixture-new"]');
+    await row.locator('.sheet-tutor-window').waitFor();
+    assert.equal(await row.locator('[data-tutor-day]').count(), 1);
+    assert.match(await row.locator('[data-tutor-day]').textContent(), /演習/);
+    assert.doesNotMatch(await gantt.locator('.sheet-axis').innerText(), /確定枠|暫定枠|分/);
+    const name = row.getByRole('rowheader'), progress = row.locator('.wbs-progress');
+    const before = await Promise.all([name.boundingBox(), progress.boundingBox()]);
+    if (page === desktop) assert.ok(before[0].width >= 320 && before[0].width <= 360);
+    await gantt.getByRole('region', { name: 'ガント一覧' }).evaluate(el => { el.scrollLeft += 160; });
+    const after = await Promise.all([name.boundingBox(), progress.boundingBox()]);
+    assert.ok(Math.abs(before[0].x - after[0].x) < 2 && Math.abs(before[1].x - after[1].x) < 2);
+    const event = gantt.getByRole('button', { name: /のイベント：模試案内/ });
+    await event.evaluate(element => {
+      const scroller = element.closest('.sheet-scroll');
+      scroller.scrollIntoView({ block: 'start' });
+      const fixedEnd = scroller.querySelector('.sheet-header .wbs-progress').getBoundingClientRect().right;
+      scroller.scrollLeft += element.getBoundingClientRect().left - fixedEnd - 5;
+    });
+    await event.click();
+    const details = page.getByRole('dialog', { name: 'イベントの詳細' });
+    await details.getByText('本人の参加・受講は未確認').waitFor();
+    await details.getByRole('button', { name: '閉じる' }).click();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: join(out, page === desktop ? 'wbs-desktop.png' : 'wbs-mobile.png') });
+  }
   assert.deepEqual(errors, []);
   console.log('Study pacemaker Edge desktop and mobile PASS');
 } finally {

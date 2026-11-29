@@ -10,7 +10,7 @@ export function tutorAgenda(tasks: PlanningTask[], plan: LearningSchedule | null
   const items = new Map(plan?.items.map(item => [item.taskId, item]));
   return tasks.flatMap(task => {
     const item = items.get(task.id);
-    if (!item?.tutor || task.status === 'completed') return [];
+    if (!item?.tutor || item.tutor.wbs?.calculation || task.status === 'completed') return [];
     const state = tutorWorkflow(task);
     const steps = visibleTutorSteps(task, item);
     const deadline = tutorDeadlines(task, plan, item, calendar)[0];
@@ -29,7 +29,7 @@ export function laterStudyCandidates(tasks: PlanningTask[], plan: LearningSchedu
     if (task.status === 'completed') return [];
     const item = displayItem(task, plan);
     const state = tutorWorkflow(task);
-    if (item.tutor && !state.phases.length) return [];
+    if (item.tutor?.wbs?.calculation || item.tutor && !state.phases.length) return [];
     const future = visibleTutorSteps(task, item).filter(step => step.day >= today);
     const remaining = item.tutor?.remaining?.filter(step => state.phases.includes(step.phase)) ?? [];
     const hasDatedPlan = future.length || item.ranges.some(range => range.day && range.day >= today) ||
@@ -50,7 +50,8 @@ const canRecommend = (state: TutorState, today: string) => state.deferredDay !==
 const phasePriority = { correction: 0, grading: 1, review: 2, check: 3, exercise: 4 } as const;
 
 export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule | null, today: string) {
-  const agenda = tutorAgenda(tasks, plan, today);
+  const calendar = plan?.calendar ?? DEFAULT_CALENDAR;
+  const agenda = tutorAgenda(tasks, plan, today, calendar);
   const entries = new Map(agenda.map(entry => [entry.task.id, entry]));
   const due = agenda.filter(({ state, steps }) => state.deferredDay !== today && steps.some(step => step.day === today));
   const assigned = new Set(due.map(entry => entry.task.id));
@@ -66,7 +67,7 @@ export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule 
   });
   for (const { task } of carryover) assigned.add(task.id);
 
-  const candidates = due.length || manual.length ? [] : laterStudyCandidates(tasks, plan, today, DEFAULT_CALENDAR);
+  const candidates = due.length || manual.length ? [] : laterStudyCandidates(tasks, plan, today, calendar);
   const recommendations = candidates
     .filter(entry => {
       if (!entry.state.phases.length || assigned.has(entry.task.id) || !canRecommend(entry.state, today)) return false;

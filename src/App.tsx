@@ -192,7 +192,7 @@ if (hasFirebaseConfig) {
 // ==========================================
 
 const FAMILY_ID = "oomine-study-2026";
-const APP_VERSION = "v1.89.41";
+const APP_VERSION = "v1.89.42";
 const UNSCHEDULED_TUTOR_GUIDE: TutorPlan = { scope: null, steps: [] };
 
 // Firestore Path 固定（変更禁止）
@@ -3337,7 +3337,8 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
   const [recommendedTaskId, setRecommendedTaskId] = useState<string | null>(null);
   const detailTask = tasks.find(task => task.id === detailTaskId);
-  const detailTutor = learningSchedule.plan?.items.find(item => item.taskId === detailTaskId)?.tutor ??
+  const savedDetailTutor = learningSchedule.plan?.items.find(item => item.taskId === detailTaskId)?.tutor;
+  const detailTutor = savedDetailTutor?.wbs?.calculation ? undefined : savedDetailTutor ??
     (detailTask && recommendedTaskId === detailTaskId ? UNSCHEDULED_TUTOR_GUIDE : undefined);
   const detailTutorPhase = detailTask && detailTutor && detailTask.status !== "completed" ? tutorWorkflow(detailTask).phases[0] : undefined;
   const detailMaterials = useMaterialBindings(db,FAMILY_ID,user?.uid??'sample',isSampleMode,planningActive,tasks.filter(t=>t.id===detailTaskId));
