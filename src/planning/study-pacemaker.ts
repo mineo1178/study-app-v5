@@ -1,5 +1,6 @@
 import { boundProposals, displayItem, visibleTutorSteps } from './gantt-display';
-import type { PlanningTask } from './model';
+import { assignmentsOn, rangeFinished } from './child-study';
+import { validDay, type PlanningTask } from './model';
 import type { LearningSchedule } from './schedule';
 import { DEFAULT_CALENDAR, type EventCalendar } from './events';
 import { tutorDeadlines } from './schedule-sync';
@@ -11,7 +12,7 @@ export function tutorAgenda(tasks: PlanningTask[], plan: LearningSchedule | null
     const item = items.get(task.id);
     if (!item?.tutor || task.status === 'completed') return [];
     const state = tutorWorkflow(task);
-    const steps = visibleTutorSteps(task, item).filter(step => step.day >= today);
+    const steps = visibleTutorSteps(task, item);
     const deadline = tutorDeadlines(task, plan, item, calendar)[0];
     return [{ task, tutor: item.tutor, state, steps, deadline }];
   }).sort((a, b) =>
@@ -38,6 +39,69 @@ export function laterStudyCandidates(tasks: PlanningTask[], plan: LearningSchedu
       boundProposals(task, plan).some(({ record }) => record.selected && record.adoptedDay && record.adoptedDay >= today);
     const phasesWithoutDates = item.tutor ? state.phases.filter(phase => !future.some(step => step.phase === phase)) : [];
     if (hasDatedPlan && !remaining.length && !phasesWithoutDates.length) return [];
-    return [{ task, remaining, phasesWithoutDates, deadline: tutorDeadlines(task, plan, item, calendar)[0] }];
+    return [{ task, state, tutor: item.tutor, remaining, phasesWithoutDates, deadline: tutorDeadlines(task, plan, item, calendar)[0] }];
   }).sort((a, b) => (a.deadline ?? '9999').localeCompare(b.deadline ?? '9999') || a.task.id.localeCompare(b.task.id));
+}
+
+type TutorState = ReturnType<typeof tutorWorkflow>;
+const retryLater = (state: TutorState, today: string) =>
+  state.phases[0] === 'review' && state.retryDay !== null && state.retryDay >= today;
+const canRecommend = (state: TutorState, today: string) => state.deferredDay !== today && !retryLater(state, today);
+const phasePriority = { correction: 0, grading: 1, review: 2, check: 3, exercise: 4 } as const;
+
+export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule | null, today: string) {
+  const agenda = tutorAgenda(tasks, plan, today);
+  const entries = new Map(agenda.map(entry => [entry.task.id, entry]));
+  const due = agenda.filter(({ state, steps }) => state.deferredDay !== today && steps.some(step => step.day === today));
+  const assigned = new Set(due.map(entry => entry.task.id));
+  const manual = assignmentsOn(tasks, plan, today).filter(({ task, completed }) =>
+    !completed && !assigned.has(task.id) && entries.get(task.id)?.state.deferredDay !== today);
+  for (const { task } of manual) assigned.add(task.id);
+
+  const carryover = agenda.flatMap(entry => {
+    if (assigned.has(entry.task.id) || !canRecommend(entry.state, today)) return [];
+    const phase = entry.state.phases[0];
+    const missed = entry.steps.findLast(step => step.phase === phase && step.day < today);
+    return missed ? [{ ...entry, missed }] : [];
+  });
+  for (const { task } of carryover) assigned.add(task.id);
+
+  const candidates = due.length || manual.length ? [] : laterStudyCandidates(tasks, plan, today, DEFAULT_CALENDAR);
+  const recommendations = candidates
+    .filter(entry => {
+      if (!entry.state.phases.length || assigned.has(entry.task.id) || !canRecommend(entry.state, today)) return false;
+      return !entries.get(entry.task.id)?.steps.some(step => step.phase === entry.state.phases[0] && step.day > today);
+    })
+    .sort((a, b) =>
+      Number(b.task.isRunning || (b.task.currentDuration ?? 0) > 0) - Number(a.task.isRunning || (a.task.currentDuration ?? 0) > 0) ||
+      (a.deadline ?? '9999').localeCompare(b.deadline ?? '9999') ||
+      phasePriority[a.state.phases[0]] - phasePriority[b.state.phases[0]] ||
+      Number(b.task.status === 'in_progress') - Number(a.task.status === 'in_progress') ||
+      a.task.id.localeCompare(b.task.id))
+    .slice(0, 3);
+
+  const next = agenda.flatMap(entry => entry.steps.filter(step => step.day > today).map(step => ({
+    task: entry.task, day: step.day, phase: step.phase, minutes: step.minutes,
+  }))).sort((a, b) => a.day.localeCompare(b.day))[0];
+  const reviewTomorrow = candidates.find(({ state }) => retryLater(state, today))?.task;
+  const deferred = candidates.some(({ state }) => state.phases.length > 0 && state.deferredDay === today);
+  return { due, manual, carryover, recommendations, next, reviewTomorrow, deferred };
+}
+
+export function nextSavedStudy(tasks: PlanningTask[], plan: LearningSchedule | null, today: string) {
+  const previews = tasks.flatMap(task => {
+    if (task.status === 'completed') return [];
+    const item = displayItem(task, plan);
+    const days = [
+      ...item.ranges.filter(range => !rangeFinished(task, range)).map(range => range.day),
+      ...item.stages?.map(step => step.day) ?? [],
+      ...boundProposals(task, plan).filter(({ record }) => record.selected).map(({ record }) => record.adoptedDay),
+      task.planning?.wbs?.startDay,
+    ];
+    const day = days.filter((day): day is string => !!day && day > today && validDay(day)).sort()[0];
+    if (day) return [{ task, day, isEnd: false }];
+    const end = item.endDay || task.planning?.wbs?.endDay;
+    return end && end > today && validDay(end) ? [{ task, day: end, isEnd: true }] : [];
+  });
+  return previews.sort((a, b) => a.day.localeCompare(b.day))[0];
 }

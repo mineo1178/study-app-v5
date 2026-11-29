@@ -4,9 +4,10 @@ import { emptyPlan, type PlanningTask } from '../src/planning/model';
 import { accountKey, canonical, parseSchedule } from '../src/planning/schedule';
 import { importSchedule, scheduleCapacityRef, scheduleRoot, scheduleSyncRef, type SchedulePointer } from '../src/planning/schedule-repository';
 import { mergeTutorSchedule } from '../src/planning/schedule-sync';
+import { oldItem } from '../src/planning/official-schedule';
 import { getJstDay } from '../src/review/model';
 import { addDays } from '../src/planning/model';
-import { scheduleTask } from './schedule-fixture';
+import { scheduleFixture, scheduleTask } from './schedule-fixture';
 
 const project = 'demo-study-hotfix';
 const family = 'hotfix-study-family';
@@ -44,7 +45,7 @@ export async function seedTutorBrowser() {
       ...base, id, title,
       status: tutorProgress ? 'in_progress' : 'not_started', currentDuration: 0, currentMemo: '', createdAt: new Date(now).toISOString(), lastUpdatedAt: now,
       planning,
-      history: key === 'wrong' ? [{ date: day, endAt: now, duration: 120 }] : [],
+      history: key === 'wrong' ? [{ id: 'fixture-history', date: day, endAt: now, duration: 120 }] : [],
     };
     batch.set(doc(tasks, id), task);
   }
@@ -74,6 +75,32 @@ export async function tutorSnapshot() {
         progress?.assessment?.at ?? 0, progress?.correctedAt ?? 0, progress?.check?.at ?? 0, progress?.reviewedAt ?? 0) };
     }),
   };
+}
+
+export async function publishBrowserFallbackPlan(revision: 8 | 9) {
+  const { db, uid } = context();
+  const { today, tasks, binding } = await tutorSnapshot();
+  const yesterday = addDays(today, -1);
+  const wrong = oldItem(tasks.find(({ task }) => task.id === 'tutor-fixture-wrong')!.task);
+  const manual = oldItem(tasks.find(({ task }) => task.id === 'tutor-fixture-perfect')!.task);
+  const plan = scheduleFixture();
+  await importSchedule(db, family, { uid, binding, active: () => true }, {
+    ...plan, accountBinding: binding, revision, generatedAt: new Date().toISOString(),
+    scope: [{ unit: wrong.unit, subjects: [wrong.subject], deadline: null }],
+    capacities: { [yesterday]: 120, [today]: 120 },
+    items: [{ ...wrong, tutor: { scope: null, steps: [{
+      phase: 'correction', day: revision === 8 ? yesterday : today, minutes: 5, estimated: true, conditional: false,
+    }] } }, ...(revision === 9 ? [{
+      ...manual, ranges: [{ id: 'manual-today', label: '今日の範囲', units: 1, minutes: 10, day: today }],
+      dailyWork: { [today]: { units: 1, minutes: 10 } },
+    }] : [])],
+  });
+}
+
+export async function setBrowserStudyCapacity(minutes: number) {
+  const { db, uid } = context();
+  const today = getJstDay(Date.now());
+  await setDoc(scheduleCapacityRef(db, family, uid), { schemaVersion: 1, capacities: { [today]: minutes } });
 }
 
 export async function applyTutorCandidate(ready: {

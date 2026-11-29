@@ -1,4 +1,4 @@
-import { recordTutorAction, tutorWorkflow } from "./planning/tutor-workflow";
+import { recordTutorAction, tutorWorkflow, type TutorPlan } from "./planning/tutor-workflow";
 import { TutorInstructions, type TutorSave } from "./components/TutorInstructions";
 import { TodayStudyPlan } from "./components/TodayStudyPlan";
 import { planOf } from "./planning/model";
@@ -192,7 +192,8 @@ if (hasFirebaseConfig) {
 // ==========================================
 
 const FAMILY_ID = "oomine-study-2026";
-const APP_VERSION = "v1.89.40";
+const APP_VERSION = "v1.89.41";
+const UNSCHEDULED_TUTOR_GUIDE: TutorPlan = { scope: null, steps: [] };
 
 // Firestore Path 固定（変更禁止）
 // 実DB構造:
@@ -3334,8 +3335,10 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   const [isAddModalOpen, setAddModalOpen] = useState(false);
   const [selectedUnit, setSelectedUnit] = useState<string | null>(null);
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
+  const [recommendedTaskId, setRecommendedTaskId] = useState<string | null>(null);
   const detailTask = tasks.find(task => task.id === detailTaskId);
-  const detailTutor = learningSchedule.plan?.items.find(item => item.taskId === detailTaskId)?.tutor;
+  const detailTutor = learningSchedule.plan?.items.find(item => item.taskId === detailTaskId)?.tutor ??
+    (detailTask && recommendedTaskId === detailTaskId ? UNSCHEDULED_TUTOR_GUIDE : undefined);
   const detailTutorPhase = detailTask && detailTutor && detailTask.status !== "completed" ? tutorWorkflow(detailTask).phases[0] : undefined;
   const detailMaterials = useMaterialBindings(db,FAMILY_ID,user?.uid??'sample',isSampleMode,planningActive,tasks.filter(t=>t.id===detailTaskId));
 
@@ -3979,6 +3982,11 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
     }
   };
 
+  const closeTaskDetail = () => {
+    setRecommendedTaskId(null);
+    setDetailTaskId(null);
+  };
+
   const saveHistoryRecord = async (task: Task, keepDetail = false) => {
     const latest = tasksRef.current.find((item) => item.id === task.id);
     const snapshot = latest && getStudySessionId(latest) === getStudySessionId(task) ? latest : task;
@@ -3992,7 +4000,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
     // STOPとhistory追加を分割しない。クラウド上の最新historyに一度だけ追加する。
     if (operation.capturedSeconds === 0) throw new StudySaveError("study-conflict");
     await syncTaskToCloud(task.id, { __studyOperation: operation }, true);
-    if (!keepDetail) setDetailTaskId(null);
+    if (!keepDetail) closeTaskDetail();
   };
 
   const recoverStudyStop = async (operationId: string) => {
@@ -4665,8 +4673,10 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
           <section hidden={activeTab !== "daily"} aria-label="学習トップ" className="min-w-0">
           <TodayStudyPlan tasks={tasks} plan={learningSchedule.plan} today={studyDay}
             capacity={learningSchedule.confirmedCapacities?.[studyDay] ?? (learningSchedule.plan?.confirmedCapacityDays?.includes(studyDay) ? learningSchedule.plan.capacities[studyDay] : undefined)}
-            loading={learningSchedule.loading} error={learningSchedule.error}
-            onOpen={setDetailTaskId} onSchedule={() => { setScheduleOpened(true); setActiveTab("schedule"); }} />
+            capacityLoading={deviceOnline && !learningSchedule.error && !learningSchedule.capacityError && learningSchedule.confirmedCapacities === null}
+            loading={deviceOnline && learningSchedule.loading} error={learningSchedule.error}
+            onOpen={(id, recommended) => { setRecommendedTaskId(recommended ? id : null); setDetailTaskId(id); }}
+            onSchedule={() => { setScheduleOpened(true); setActiveTab("schedule"); }} />
           <DailyView
             game={game}
             gachaState={gachaState}
@@ -4844,8 +4854,8 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
           tutorExercise={detailTutorPhase === "exercise"}
           tutorPhasePending={!!detailTutorPhase}
           tutorInstructions={detailTutor && <TutorInstructions key={detailTaskId} task={detailTask} plan={detailTutor}
-            today={studyDay} day={studyDay} guided onSave={saveTutor} onContinue={() => setDetailTaskId(null)} />}
-          onClose={() => setDetailTaskId(null)}
+            today={studyDay} day={studyDay} guided onSave={saveTutor} onContinue={closeTaskDetail} />}
+          onClose={closeTaskDetail}
           updateLocalTask={updateLocalTask}
           syncTaskToCloud={syncTaskToCloud}
           onSaveRecord={(task: Task) => saveHistoryRecord(task, !!detailTutor)}
@@ -4861,7 +4871,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
               message: "バックアップを保存して、この課題を一覧から削除します。スケジュール画面から復元できます。",
               onConfirm: async () => {
                 await deleteTasksSafely([detailTaskId]);
-                setDetailTaskId(null);
+                closeTaskDetail();
               },
             });
           }}
