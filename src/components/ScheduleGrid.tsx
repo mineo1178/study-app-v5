@@ -6,6 +6,7 @@ import type {RecoverySchedule} from '../planning/recovery-schedule';
 import {learningAlerts} from '../planning/learning-alerts';
 import {tutorPhaseNames} from '../planning/tutor-workflow';
 import {laterStudyCandidates,tutorAgenda} from '../planning/study-pacemaker';
+import {pendingRecoveryDeadline,RECOVERY_WAITING} from '../planning/schedule-sync';
 import {EventRow} from './EventRow';
 import {automaticDeadline,DEFAULT_CALENDAR,roundStudyStart,type EventCalendar,type DeadlineChange} from '../planning/events';
 import {PaceDashboard} from './PaceDashboard';
@@ -115,6 +116,7 @@ export function ScheduleGrid({recovery,tasks,plan,today,start,span,onStart,onSpa
     return <li key={task.id}><button type="button" onClick={()=>onSelect(task.id)}>{task.unit}・{task.materialName}・{taskDisplayTitle(task)}</button>
      <span>{phases.map(phase=>tutorPhaseNames[phase]).join('・')||'予定日未定'}
       {remaining.length>0?' ／ 未配置 約'+remaining.reduce((sum,step)=>sum+step.minutes,0)+'分':''}</span>
+     {pendingRecoveryDeadline(deadline,today)&&<span>{RECOVERY_WAITING}</span>}
      {deadline&&<span className={deadline<today?'sheet-deadline-badge sheet-deadline-overdue':undefined}>{deadline<today?'期限超過・':''}確定期限 {short(deadline)}</span>}
     </li>;
    })}</ul>

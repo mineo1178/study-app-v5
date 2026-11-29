@@ -49,7 +49,7 @@ export function TodayStudyPlan({ tasks, plan, today, capacity, capacityLoading, 
   onOpen: (id: string, guided?: boolean) => void;
   onSchedule: () => void;
 }) {
-  const { due, manual, carryover, recommendations, next, reviewTomorrow, deferred } = useMemo(() =>
+  const { due, manual, carryover, recommendations, next, reviewTomorrow, deferred, recoveryWaiting } = useMemo(() =>
     todayStudyChoices(tasks, plan, today), [tasks, plan, today]);
   const hasWbs = due.some(({ tutor }) => tutor.wbs);
   const calendar = plan?.calendar ?? DEFAULT_CALENDAR;
@@ -154,15 +154,15 @@ export function TodayStudyPlan({ tasks, plan, today, capacity, capacityLoading, 
         <h3>次のおすすめ</h3>
         <p>日付が決まっていない学習候補です。</p>
         <ol className="child-cards today-study-list">
-          {recommendations.map(({ task, state, tutor, remaining, deadline }) =>
+          {recommendations.map(({ task, state, tutor, remaining }) =>
             <StudyCard key={task.id} task={task} phase={state.phases[0]} minutes={remaining.find(step => step.phase === state.phases[0])?.minutes}
-              notes={deadline && today > deadline ? ['期限後の回復学習'] : undefined}
               scopes={tutor?.scope ? [tutor.scope] : undefined} onOpen={() => onOpen(task.id, true)} />)}
         </ol>
       </section>}
       {fallbackReady && !hasToday && !showCarryover && !showRecommendations && !preview &&
         <p className="child-finished">{reviewTomorrow ? `${reviewTomorrow.title}の再復習は明日からできます。` :
-          deferred ? '今日はここまで。残った課題は次の学習で確認できます。' : '今日これから取り組む予定はありません。'}</p>}
+          deferred ? '今日はここまで。残った課題は次の学習で確認できます。' :
+          recoveryWaiting ? '持ち越した課題は、取り組む時間が決まってから進めます。' : '今日これから取り組む予定はありません。'}</p>}
     </>}
     {showPreview && preview && <p className="today-study-next">{preview}</p>}
   </section>;

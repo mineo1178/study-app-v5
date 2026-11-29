@@ -10,7 +10,7 @@ import {replanCapacities} from '../../src/planning/schedule-capacity';
 export {replanCapacities} from '../../src/planning/schedule-capacity';
 import {oldItem} from '../../src/planning/official-schedule';
 import {canonical,materialKey,parseSchedule,type LearningSchedule,type ScheduleItem} from '../../src/planning/schedule';
-import {mergeTutorSchedule,tutorDeadlineReview,tutorDeadlines,tutorStudyWindow} from '../../src/planning/schedule-sync';
+import {mergeTutorSchedule,RECOVERY_WAITING,tutorDeadlineReview,tutorDeadlines,tutorStudyWindow} from '../../src/planning/schedule-sync';
 import {workloadEvidence} from '../../src/planning/workload';
 import {tutorWorkflow,type TutorEstimate,type TutorPhase,type TutorPlan,type TutorStep,type TutorWbs} from '../../src/planning/tutor-workflow';
 import {SUBJECTS} from '../../src/review/model';
@@ -87,7 +87,7 @@ export async function trackedReplanRounds(stateDir:string,prior:PriorReport|null
 
 async function requestTutor(executable:string,data:unknown,onStart:()=>void){
  const prompt='Plan the learner’s dated steps from the provided verified workflow and capacity. Use only the input JSON and do not use tools. '
-  +'Priority: earliest current deadlines, then overdue recovery and started tasks. Preserve step order and earliestDay. Do not use testDays. A retryDay requires review and check after that day. '
+  +'Priority: earliest current deadlines, then started tasks. Preserve step order and earliestDay. Do not use testDays. A retryDay requires review and check after that day. '
   +'available is minutes after protected bookings. seed is a feasible plan; preserve its task-by-task dates where possible, especially split exercise sessions. Use dates no earlier than today. '
   +'Assign all listed steps exactly once, in order, within each task deadline and daily capacity. A row with no ranges has no dates to assign. '
   +'Return an object with a placements array. Each entry is {"task":0,"days":["YYYY-MM-DD"]}, one day per range in given order. Include days:[] for a row without ranges.\n';
@@ -126,10 +126,10 @@ type TutorDiagnostic={
  deadline:string|null;recoveryDeadline:string|null;neededMinutes:number;availableMinutes:number;
  startDay?:string|null;deadlineReview?:string;neededRequiredMinutes?:number;neededConditionalMinutes?:number;
  remainingRequiredMinutes?:number;remainingConditionalMinutes?:number;
- remaining:TutorEstimate[];pendingReason?:CapacityReason;
+ remaining:TutorEstimate[];pendingReason?:CapacityReason;recoveryWaiting?:string;
 };
 type TutorOption={
- item:ScheduleItem;old?:ScheduleItem;deadline:string|null;recoveryDeadline:string|null;retryDay:string|null;earliestDay:string;started:boolean;
+ item:ScheduleItem;old?:ScheduleItem;deadline:string|null;retryDay:string|null;earliestDay:string;started:boolean;
  testDays:string[];
  phaseEstimates:TutorEstimate[];scope:string|null;steps:TutorEstimate[];kept:TutorStep[];
  wbs?:TutorWbs;
@@ -212,9 +212,9 @@ function placePhases(option:TutorOption,free:Record<string,number>){
 }
 
 function planFor(option:TutorOption,days:string[]):TutorPlan{
- const {scope,kept,steps,row,recoveryDeadline,wbs}=option;
+ const {scope,kept,steps,row,wbs}=option;
  return {scope,steps:[...kept,...steps.map((step,index)=>({...step,day:days[index]}))],
-  ...(row.remaining.length?{remaining:row.remaining}:{}),...(recoveryDeadline?{recoveryDeadline}:{}),...(wbs?{wbs}:{})};
+  ...(row.remaining.length?{remaining:row.remaining}:{}),...(wbs?{wbs}:{})};
 }
 
 export function tutorInput(input:ReplanInput,rounds:string[]){
@@ -258,12 +258,20 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
    neededMinutes,neededRequiredMinutes:neededMinutes-neededConditionalMinutes,neededConditionalMinutes,
    remainingRequiredMinutes:neededMinutes-neededConditionalMinutes,remainingConditionalMinutes:neededConditionalMinutes,remaining:phaseEstimates});
   const earliestDay=[today,startDay,state.deferredDay&&addDays(state.deferredDay,1)].filter((day):day is string=>!!day).sort().at(-1)!;
-  const option:TutorOption={item,old,deadline,recoveryDeadline,testDays,retryDay:state.retryDay,earliestDay,started:phases[0]!=='exercise',phaseEstimates,scope,steps:[],kept:[],row,wbs};
+  const option:TutorOption={item,old,deadline,testDays,retryDay:state.retryDay,earliestDay,started:phases[0]!=='exercise',phaseEstimates,scope,steps:[],kept:[],row,wbs};
   option.kept=retainedPrefix(option,booked,limits);
+  if(recoveryDeadline){
+   const remaining=phaseEstimates.map(phase=>({...phase,minutes:phase.minutes-minutesOf(option.kept.filter(step=>step.phase===phase.phase))}))
+    .filter(phase=>phase.minutes>0);
+   const remainingConditionalMinutes=conditionalOf(remaining);
+   Object.assign(row,{reason:remaining.length?'overdue':'retained',remaining,
+    remainingRequiredMinutes:minutesOf(remaining)-remainingConditionalMinutes,remainingConditionalMinutes,
+    ...(remaining.length?{pendingReason:'capacity',recoveryWaiting:RECOVERY_WAITING}:{})});
+   continue;
+  }
   candidates.push(option);
  }
- const priority=(option:TutorOption)=>option.deadline&&!option.recoveryDeadline?0:option.recoveryDeadline?1:2;
- candidates.sort((a,b)=>priority(a)-priority(b)||(a.deadline??a.recoveryDeadline??'9999').localeCompare(b.deadline??b.recoveryDeadline??'9999')||
+ candidates.sort((a,b)=>(a.deadline??'9999').localeCompare(b.deadline??'9999')||
   (a.wbs?.priority??'P4').localeCompare(b.wbs?.priority??'P4')||(a.wbs?.targetDay??'9999').localeCompare(b.wbs?.targetDay??'9999')||
   Number(b.started)-Number(a.started)||a.item.taskId.localeCompare(b.item.taskId));
  const free=Object.fromEntries(Object.entries(limits).map(([day,limit])=>[day,limit-(booked[day]??0)]));
@@ -296,7 +304,7 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
   const remainingConditionalMinutes=conditionalOf(remaining);
   Object.assign(row,{remaining,availableMinutes,remainingRequiredMinutes:minutesOf(remaining)-remainingConditionalMinutes,remainingConditionalMinutes});
   if(remaining.length)row.pendingReason=availableMinutes>=neededMinutes?'fragmentation':option.deadline?'deadline-capacity':'capacity';
-  row.reason=remaining.length?option.kept.length||steps.length?'partial':option.recoveryDeadline?'overdue':row.pendingReason!:'placeable';
+  row.reason=remaining.length?option.kept.length||steps.length?'partial':row.pendingReason!:'placeable';
   const next={...option,steps};
   if(canonical(old?.tutor)===canonical(planFor(next,placement))){
    if(!remaining.length)row.reason='retained';
@@ -316,13 +324,13 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
  const reserved=bookedScheduleMinutes(live,retained);
  // A new tutor record copies previously saved task ranges, so those are already included above.
  const available=Object.fromEntries(Object.entries(capacities).map(([day,limit])=>[day,limit-(reserved[day]??0)]));
- const fingerprint=digest({version:8,rounds,base:current?[current.planId,current.revision]:null,calendar,
-  candidates:candidates.map(({item,deadline,recoveryDeadline,testDays,retryDay,earliestDay,phaseEstimates,scope,kept,wbs})=>({id:item.taskId,identity:[item.title,item.materialId],deadline,recoveryDeadline,testDays,retryDay,earliestDay,phaseEstimates,scope,kept,wbs})),
+ const fingerprint=digest({version:9,rounds,base:current?[current.planId,current.revision]:null,calendar,
+  candidates:candidates.map(({item,deadline,testDays,retryDay,earliestDay,phaseEstimates,scope,kept,wbs})=>({id:item.taskId,identity:[item.title,item.materialId],deadline,testDays,retryDay,earliestDay,phaseEstimates,scope,kept,wbs})),
   available,placements});
  return {capacities,options,placements,diagnostics,fingerprint,calendarChanged,eligibleTasks:candidates.length,
   capacityDays:Object.values(capacities).filter(minutes=>minutes>0).length,
-  data:{today,available,seed:placements,tasks:options.map(({item,deadline,recoveryDeadline,testDays,steps,retryDay,earliestDay,kept},task)=>({
-   task,round:rounds.indexOf(item.unit),subject:item.subject,deadline,recoveryDeadline,testDays,retryDay,earliestDay:kept.at(-1)?.day??earliestDay,
+  data:{today,available,seed:placements,tasks:options.map(({item,deadline,testDays,steps,retryDay,earliestDay,kept},task)=>({
+   task,round:rounds.indexOf(item.unit),subject:item.subject,deadline,testDays,retryDay,earliestDay:kept.at(-1)?.day??earliestDay,
    ranges:steps.map(({phase,minutes,conditional})=>({phase,minutes,conditional})),
   }))}};
 }

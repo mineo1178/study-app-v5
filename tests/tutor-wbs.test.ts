@@ -98,30 +98,69 @@ it('reports required and conditional shortfalls separately while protecting zero
   expect(input).toEqual(before);
 });
 
-it('keeps recovery dates and uses the same request on a second 15-minute check without changed input', async () => {
+it('reserves the next study week before registration and deduplicates an unchanged recovery request', async () => {
   const day = '2026-12-04';
+  const manual = { ...tasks[0], task: { ...task, id: 'manual', unit: '第13回', planning: { ...emptyPlan(), ranges: [{
+    id: 'manual-range', day, label: '手動予定', minutes: 14, units: 1,
+    done: false, graded: false, corrected: false, actualDay: null, actualSeconds: null,
+  }] } } };
   const input = { current: null, previous: null, autoRevision: 0, binding: 'a'.repeat(64), today: day,
-    observedAt: Date.parse(day + 'T09:00:00+09:00'), tasks, calendar, confirmedCapacities: {
-      [day]: 0, '2026-12-05': 60, '2026-12-06': 90,
-    } };
+    observedAt: Date.parse(day + 'T09:00:00+09:00'), tasks: [tasks[0], manual], calendar, wbs: lateWbs(),
+    confirmedCapacities: { [day]: 34, '2026-12-05': 60 } };
+  const before = structuredClone(input);
   const first = tutorInput(input, [task.unit]);
-  const adopted = validateTutorPlan(input, first, first.placements, 'cycle', 1, input.observedAt)!;
-  expect(adopted.candidate.items[0].tutor).toMatchObject({ recoveryDeadline: '2026-12-03', steps: expect.any(Array) });
-  expect(adopted.candidate.items[0].tutor!.steps.every(s => s.day === '2026-12-06')).toBe(true);
-  const merged = mergeTutorSchedule({ ...input, ...adopted, now: input.observedAt,
-    source: { planId: 'cycle', revision: 1, baseVersion: null, digest: 'a'.repeat(64) } });
-  const repeated = { ...input, current: merged.plan, previous: merged.state };
-  const second = tutorInput(repeated, [task.unit]);
-  const nextRun = { ...repeated, observedAt: input.observedAt + 15 * 60_000 };
-  expect(second.fingerprint).toBe(tutorInput(nextRun, [task.unit]).fingerprint);
-  expect(second.placements).toHaveLength(0);
+  expect(first.placements).toEqual([]);
+  expect(first.data.available[day]).toBe(20);
+  expect(first.diagnostics).toEqual([expect.objectContaining({
+    recoveryDeadline: '2026-12-03', reason: 'overdue', availableMinutes: 0,
+    remainingRequiredMinutes: 43, remainingConditionalMinutes: 8,
+  })]);
+  expect(validateTutorPlan(input, first, first.placements, 'cycle', 1, input.observedAt)).toBeNull();
+  const nextRun = { ...input, observedAt: input.observedAt + 15 * 60_000 };
+  expect(first.fingerprint).toBe(tutorInput(nextRun, [task.unit]).fingerprint);
   const folder = await mkdtemp(join(tmpdir(), 'study-weekly-sync-'));
   try {
     const args = { stateDir: folder, root: folder, events: [], rounds: [task.unit],
-      input: repeated, available: second, stillCurrent: async () => true };
+      input, available: first, stillCurrent: async () => true };
     expect(await handleReplan(args)).toMatchObject({ status: 'no_safe_plan' });
     expect(await handleReplan({ ...args, input: nextRun })).toMatchObject({ status: 'no_safe_plan', duplicate: true });
   } finally {
     await rm(folder, { recursive: true });
   }
+  expect(input).toEqual(before);
+});
+
+it('protects the new round after registration, skips test day, and holds a stale recovery candidate', () => {
+  const day = '2026-12-04', previousDay = '2026-12-03';
+  const next = { ...tasks[0], task: { ...task, id: 'next-round', unit: '第15回' } };
+  const input = { current: null, previous: null, autoRevision: 0, binding: 'a'.repeat(64), today: day,
+    observedAt: Date.parse(day + 'T09:00:00+09:00'), tasks: [...tasks, next], calendar, wbs: lateWbs(),
+    confirmedCapacities: { [day]: 20, '2026-12-05': 60, '2026-12-06': 30 } };
+  const result = tutorInput(input, [task.unit, next.task.unit]);
+  const { candidate } = validateTutorPlan(input, result, result.placements, 'cycle', 1, input.observedAt)!;
+  expect(candidate.items.map(item => item.taskId)).toEqual([next.task.id]);
+  expect(candidate.items[0].tutor!.steps.map(step => step.day)).toContain(day);
+  expect(candidate.items[0].tutor!.steps.every(step => step.day !== '2026-12-05')).toBe(true);
+  expect(todayStudyChoices(tasks.map(({ task }) => task), candidate, day).recommendations).toEqual([]);
+
+  const priorInput = { ...input, today: previousDay, confirmedCapacities: { [previousDay]: 60 } };
+  const prior = tutorInput(priorInput, [task.unit]);
+  const published = validateTutorPlan(priorInput, prior, prior.placements, 'cycle', 1, input.observedAt)!;
+  const firstSource = { planId: 'cycle', revision: 1, baseVersion: null, digest: 'a'.repeat(64) };
+  const adopted = mergeTutorSchedule({ ...priorInput, ...published, now: input.observedAt, source: firstSource });
+  const stale = structuredClone(published.candidate);
+  stale.revision = 2;
+  stale.baseVersion = adopted.state.versionId;
+  const tutor = stale.items[0].tutor!;
+  tutor.recoveryDeadline = previousDay;
+  tutor.steps = tutor.steps.map(step => ({ ...step, day }));
+  const current = structuredClone(adopted.plan);
+  const refused = mergeTutorSchedule({ ...input, current, previous: adopted.state, candidate: stale,
+    confirmedCapacities: { [day]: 60 }, targetRounds: [task.unit], now: input.observedAt,
+    source: { ...firstSource, revision: stale.revision, baseVersion: stale.baseVersion, digest: 'b'.repeat(64) } });
+  expect(refused).toMatchObject({ plan: null, changed: [], classifications: expect.arrayContaining([expect.objectContaining({ outcome: 'held',
+    reason: expect.stringContaining('時間未確保') })]), state: { versionId: adopted.state.versionId } });
+  expect(current).toEqual(adopted.plan);
+  expect(taskDeadline(task, current, calendar).day).toBe(previousDay);
+  expect(todayStudyChoices([task], current, day)).toMatchObject({ carryover: [], recommendations: [], recoveryWaiting: true });
 });

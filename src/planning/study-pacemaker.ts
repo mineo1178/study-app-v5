@@ -3,7 +3,7 @@ import { assignmentsOn, rangeFinished } from './child-study';
 import { validDay, type PlanningTask } from './model';
 import type { LearningSchedule } from './schedule';
 import { confirmedStudyTests, DEFAULT_CALENDAR, roundStudyStart, type EventCalendar } from './events';
-import { tutorDeadlines } from './schedule-sync';
+import { pendingRecoveryDeadline, tutorDeadlines } from './schedule-sync';
 import { tutorWorkflow } from './tutor-workflow';
 
 function cycleDays(unit: string, calendar: EventCalendar) {
@@ -68,7 +68,7 @@ export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule 
   for (const { task } of manual) assigned.add(task.id);
 
   const carryover = agenda.flatMap(entry => {
-    if (assigned.has(entry.task.id) || !canRecommend(entry.state, today) || !isCycleDay(today, entry)) return [];
+    if (assigned.has(entry.task.id) || !canRecommend(entry.state, today) || !isCycleDay(today, entry) || pendingRecoveryDeadline(entry.deadline, today)) return [];
     const phase = entry.state.phases[0];
     const missed = entry.steps.findLast(step => step.phase === phase && step.day < today);
     return missed ? [{ ...entry, missed }] : [];
@@ -78,12 +78,11 @@ export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule 
   const candidates = due.length || manual.length ? [] : laterStudyCandidates(tasks, plan, today, calendar);
   const recommendations = candidates
     .filter(entry => {
-      if (!entry.state.phases.length || assigned.has(entry.task.id) || !canRecommend(entry.state, today) || !isCycleDay(today, entry)) return false;
+      if (!entry.state.phases.length || assigned.has(entry.task.id) || !canRecommend(entry.state, today) || !isCycleDay(today, entry) || pendingRecoveryDeadline(entry.deadline, today)) return false;
       return !entries.get(entry.task.id)?.steps.some(step => step.phase === entry.state.phases[0] && step.day > today);
     })
     .sort((a, b) =>
       Number(b.task.isRunning || (b.task.currentDuration ?? 0) > 0) - Number(a.task.isRunning || (a.task.currentDuration ?? 0) > 0) ||
-      Number(!!a.deadline && a.deadline < today) - Number(!!b.deadline && b.deadline < today) ||
       (a.deadline ?? '9999').localeCompare(b.deadline ?? '9999') ||
       phasePriority[a.state.phases[0]] - phasePriority[b.state.phases[0]] ||
       Number(b.task.status === 'in_progress') - Number(a.task.status === 'in_progress') ||
@@ -93,9 +92,10 @@ export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule 
   const next = agenda.flatMap(entry => entry.steps.filter(step => step.day > today).map(step => ({
     task: entry.task, day: step.day, phase: step.phase, minutes: step.minutes,
   }))).sort((a, b) => a.day.localeCompare(b.day))[0];
-  const reviewTomorrow = candidates.find(({ state }) => retryLater(state, today))?.task;
-  const deferred = candidates.some(({ state }) => state.phases.length > 0 && state.deferredDay === today);
-  return { due, manual, carryover, recommendations, next, reviewTomorrow, deferred };
+  const reviewTomorrow = candidates.find(({ state, deadline }) => !pendingRecoveryDeadline(deadline, today) && retryLater(state, today))?.task;
+  const deferred = candidates.some(({ state, deadline }) => !pendingRecoveryDeadline(deadline, today) && state.phases.length > 0 && state.deferredDay === today);
+  const recoveryWaiting = candidates.some(({ deadline }) => pendingRecoveryDeadline(deadline, today));
+  return { due, manual, carryover, recommendations, next, reviewTomorrow, deferred, recoveryWaiting };
 }
 
 export function nextSavedStudy(tasks: PlanningTask[], plan: LearningSchedule | null, today: string) {

@@ -34,8 +34,9 @@ describe('study plan when no work is scheduled today', () => {
     const results = todayStudyChoices([
       task('exercise-a'), task('exercise-z'), correction, urgent, deferred, retry, passed, task('complete', { status: 'completed' }),
     ], null, today);
-    expect(ids(results.recommendations)).toEqual(['urgent', 'correction', 'exercise-a']);
-    expect(results.recommendations[1].state.phases[0]).toBe('correction');
+    expect(ids(results.recommendations)).toEqual(['correction', 'exercise-a', 'exercise-z']);
+    expect(results.recoveryWaiting).toBe(true);
+    expect(results.recommendations[0].state.phases[0]).toBe('correction');
     expect(results.reviewTomorrow?.id).toBe('retry');
     expect(results.deferred).toBe(true);
   });

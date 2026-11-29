@@ -40,9 +40,15 @@ export function tutorDeadlineReview(task:PlanningTask,current:LearningSchedule|n
  return [round.review,...(later.length?['保存済み期限 '+later.join('・')+' と回の完了期限 '+round.day+' の相違を要確認']:[])].filter(Boolean).join('／');
 }
 
+// The saved capacities are ordinary study time with no recovery-specific designation.
+export const RECOVERY_WAITING = '回復学習の時間未確保・再計画待ち';
+export function pendingRecoveryDeadline(deadline:string|null|undefined,today:string){
+ return deadline&&deadline<today?deadline:null;
+}
+
 export function tutorStudyWindow(task:PlanningTask,current:LearningSchedule|null,item:ScheduleItem|undefined,today:string,calendar=DEFAULT_CALENDAR){
  const fixed=tutorDeadlines(task,current,item,calendar);
- const recoveryDeadline=task.status!=='completed'&&fixed[0]&&fixed[0]<today?fixed[0]:null;
+ const recoveryDeadline=task.status==='completed'?null:pendingRecoveryDeadline(fixed[0],today);
  const deadline=recoveryDeadline?null:fixed[0]??null;
  return {fixed,deadline,recoveryDeadline,startDay:roundStudyStart(task.unit,calendar),testDays:confirmedStudyTests(calendar).map(test=>test.day)};
 }
@@ -100,6 +106,7 @@ function heldReason(entry:SyncTask,item:ScheduleItem,old:ScheduleItem|undefined,
  if(testDays.some(day=>days.includes(day)))return '確認済みテスト当日の候補予定';
  const recovery=item.tutor?.recoveryDeadline;
  if(recovery&&recovery!==recoveryDeadline)return '回復予定の確定期限が一致しない';
+ if(recoveryDeadline&&days.length)return RECOVERY_WAITING;
  const limits=recovery?[deadline]:[fixed[0],item.deadline];
  if([...days,...(!item.tutor&&item.endDay?[item.endDay]:[])].some(day=>limits.some(deadline=>deadline&&day>deadline)))return '候補の予定が確定期限を超える';
  if(!days.length&&!item.tutor)return '日付のない候補は未配置として保持';
