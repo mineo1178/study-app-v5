@@ -41,7 +41,9 @@ export function GanttTaskPanel({materialBinding,audit,recovery,draftSteps,task,p
    <button type="button" aria-label="課題詳細を閉じる" onClick={onClose}>閉じる</button></div>
   <p>家庭教師の仮日程{alert.deadline.day&&' ／ 完了期限 '+alert.deadline.day}</p>
   <ul>{draftSteps.map((step,index)=><li key={index}>{tutorPhaseNames[step.phase]} 約{step.minutes}分
-   {step.conditional?'・採点結果次第':''}{step.kind==='recovery'?'・回復の別枠未承認':step.kind==='additional'?'・追加時間が必要':''}</li>)}</ul>
+   {step.conditional?'・採点結果次第':''}{step.kind==='recovery'?'・回復の別枠未承認':step.kind==='additional'?'・追加時間が必要':''}
+   {step.wbsDay&&step.wbsDay!==step.day&&<small> ／ WBS {step.wbsDay}から調整</small>}
+   {step.instruction&&<p>{step.instruction}</p>}</li>)}</ul>
   <p>工程は実績に合わせて進めます。追加時間や回復の別枠は保護者に確認しましょう。</p>
   <button type="button" className="sheet-start" onClick={onOpen}>学習を開く</button>
  </aside>;

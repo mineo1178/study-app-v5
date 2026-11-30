@@ -11,7 +11,7 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, prov
   today: string;
   onOpen?: () => void;
   onSave: TutorSave;
-  provisionalSteps?: TutorStep[];
+  provisionalSteps?: (TutorStep & {instruction?:string})[];
   guided?: boolean;
   onContinue?: () => void;
 }) {
@@ -77,7 +77,9 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, prov
     !!provisionalSteps?.some(step => step.phase === 'exercise' && step.day > today));
   const wbsHints = plan.wbs?.hints.filter(hint => hint.phase === next) ?? [];
   const guideDay = guided ? today : date;
-  const hint = wbsHints.find(entry => entry.day === guideDay) ?? wbsHints.find(entry => entry.day >= today) ?? wbsHints.at(-1);
+  const hint = wbsHints.find(entry => entry.day === guideDay) ??
+    provisionalSteps?.find(entry => entry.phase === next && entry.day === guideDay && entry.instruction) ??
+    wbsHints.find(entry => entry.day >= today) ?? wbsHints.at(-1);
   return <section className={`sheet-tutor-instructions${guided ? ' sheet-tutor-guided' : ''}`} aria-label="家庭教師からの指示">
     <h4 ref={heading} tabIndex={guided ? -1 : undefined}>{guided ? '次にやること' : '家庭教師からの指示' + (date ? '　' + date : '')}</h4>
     {!guided && <>

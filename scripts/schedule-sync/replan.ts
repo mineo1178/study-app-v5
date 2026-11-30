@@ -11,6 +11,7 @@ export {replanCapacities} from '../../src/planning/schedule-capacity';
 import {oldItem} from '../../src/planning/official-schedule';
 import {canonical,materialKey,parseSchedule,type LearningSchedule,type ScheduleItem} from '../../src/planning/schedule';
 import {mergeTutorSchedule,RECOVERY_WAITING,tutorDeadlineReview,tutorDeadlines,tutorStudyWindow} from '../../src/planning/schedule-sync';
+import {remainingWbsParts,wbsEarliestDay} from '../../src/planning/tutor-wbs-days';
 import {workloadEvidence} from '../../src/planning/workload';
 import {tutorWorkflow,type TutorEstimate,type TutorPhase,type TutorPlan,type TutorStep,type TutorWbs} from '../../src/planning/tutor-workflow';
 import {SUBJECTS} from '../../src/review/model';
@@ -88,7 +89,7 @@ export async function trackedReplanRounds(stateDir:string,prior:PriorReport|null
 async function requestTutor(executable:string,data:unknown,onStart:()=>void){
  const prompt='Plan the learner’s dated steps from the provided verified workflow and capacity. Use only the input JSON and do not use tools. '
   +'Priority: earliest current deadlines, then started tasks. Preserve step order and earliestDay. Do not use testDays. A retryDay requires review and check after that day. '
-  +'available is minutes after protected bookings. seed is a feasible plan; preserve its task-by-task dates where possible, especially split exercise sessions. Use dates no earlier than today. '
+  +'available is minutes after protected bookings. seed respects WBS dates and split phases. For WBS tasks, do not move a step earlier than its corresponding seed day. '
   +'Assign all listed steps exactly once, in order, within each task deadline and daily capacity. A row with no ranges has no dates to assign. '
   +'Return an object with a placements array. Each entry is {"task":0,"days":["YYYY-MM-DD"]}, one day per range in given order. Include days:[] for a row without ranges.\n';
  const folder=await mkdtemp(resolve(tmpdir(),'tutor-response-'));
@@ -176,7 +177,8 @@ function durations(task:PlanningTask,phase:TutorPhase,count:number|null,workload
 }
 
 function placePhases(option:TutorOption,free:Record<string,number>){
- const earliest=option.kept.at(-1)?.day??option.earliestDay;
+ const wbs=option.wbs?.hints.length?option.wbs:option.old?.tutor?.wbs??option.wbs;
+ const earliest=wbsEarliestDay(option.kept.at(-1)?.day??option.earliestDay,wbs?.startDay,option.deadline);
  const days=Object.keys(free).filter(day=>(!option.deadline||day<=option.deadline)&&day>=earliest&&!option.testDays.includes(day));
  const availableMinutes=days.reduce((sum,day)=>sum+Math.max(0,Math.floor(free[day])),0);
  const remaining=option.phaseEstimates.map(phase=>({...phase,minutes:phase.minutes-minutesOf(option.kept.filter(step=>step.phase===phase.phase))}));
@@ -184,13 +186,17 @@ function placePhases(option:TutorOption,free:Record<string,number>){
  const steps:TutorEstimate[]=[],placement:string[]=[];
  let index=0;
  for(const phase of remaining){
-  const hints=option.wbs?.hints.filter(hint=>hint.phase===phase.phase)??[];
-  const parts=phase.phase==='exercise'&&hints.length>1&&minutesOf(hints)===phase.minutes?hints:[phase];
-  for(const part of parts){
-   let partMinutes=part.minutes;
+  const booked=minutesOf(option.kept.filter(step=>step.phase===phase.phase));
+  const parts=remainingWbsParts(phase.phase,phase.minutes+booked,booked,wbs);
+  for(const {minutes:pending,hint,previousDay} of parts){
+   let partMinutes=pending;
+   const lastStep=steps.at(-1)?.phase===phase.phase?placement.at(-1):
+    option.kept.findLast(step=>step.phase===phase.phase)?.day;
+   const separate=lastStep&&previousDay&&hint&&previousDay<hint.day&&(!option.deadline||hint.day<=option.deadline);
+   const earliestPart=wbsEarliestDay(separate?addDays(lastStep,1):earliest,hint?.day,option.deadline);
    while(partMinutes>0&&index<days.length&&steps.length+option.kept.length<30){
    const day=days[index];
-   const allowed=!(option.retryDay&&(phase.phase==='review'||phase.phase==='check')&&day<=option.retryDay);
+   const allowed=day>=earliestPart&&!(option.retryDay&&(phase.phase==='review'||phase.phase==='check')&&day<=option.retryDay);
    const open=Math.floor(free[day]);
    // Keep short indivisible steps together; longer exercise and corrections can span sessions.
    if(!allowed||open<Math.min(partMinutes,phase.phase==='exercise'||phase.phase==='correction'?5:partMinutes)){
@@ -239,7 +245,11 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
   if(updatedAt>input.observedAt||!Object.hasOwn(SUBJECTS,task.subject)||item.materialId!==materialKey(task)){
    row.reason='other';continue;
   }
-  const wbs=task.status==='completed'?undefined:input.wbs?.get(task.id);
+  const freshWbs=task.status==='completed'?undefined:input.wbs?.get(task.id);
+  const priorWbs=task.status==='completed'?undefined:old?.tutor?.wbs;
+  // A newer result invalidates old time estimates, but confirmed WBS dates can still guide the live phases.
+  const wbs=freshWbs&&!freshWbs.hints.length&&priorWbs?.hints.length?
+   {...freshWbs,hints:priorWbs.hints}:freshWbs??priorWbs;
   const phases=task.status==='completed'||wbs?.calculation?[]:state.phases;
   const legacy=task.planning?.wbs?.startDay||task.planning?.wbs?.endDay||task.planning?.endDay||item.endDay||item.stages?.length||
    item.ranges.some(range=>range.day)||task.planning?.ranges.some(range=>range.day)||task.planning?.questionPlan?.confirmed;
@@ -247,7 +257,7 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
   const window=tutorStudyWindow(task,current,item,today,calendar);
   const {deadline,startDay,testDays}=window,recoveryDeadline=phases.length?window.recoveryDeadline:null;
   const phaseEstimates=phases.map(phase=>({
-   phase,minutes:(phase==='correction'&&state.count!==null?0:minutesOf(wbs?.hints.filter(hint=>hint.phase===phase)??[]))||
+   phase,minutes:(phase==='correction'&&state.count!==null?0:minutesOf(freshWbs?.hints.filter(hint=>hint.phase===phase)??[]))||
     durations(task,phase,state.count,workload),estimated:true,
    conditional:phase==='correction'&&state.count===null,
   }));
@@ -324,7 +334,7 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
  const reserved=bookedScheduleMinutes(live,retained);
  // A new tutor record copies previously saved task ranges, so those are already included above.
  const available=Object.fromEntries(Object.entries(capacities).map(([day,limit])=>[day,limit-(reserved[day]??0)]));
- const fingerprint=digest({version:9,rounds,base:current?[current.planId,current.revision]:null,calendar,
+ const fingerprint=digest({version:10,rounds,base:current?[current.planId,current.revision]:null,calendar,
   candidates:candidates.map(({item,deadline,testDays,retryDay,earliestDay,phaseEstimates,scope,kept,wbs})=>({id:item.taskId,identity:[item.title,item.materialId],deadline,testDays,retryDay,earliestDay,phaseEstimates,scope,kept,wbs})),
   available,placements});
  return {capacities,options,placements,diagnostics,fingerprint,calendarChanged,eligibleTasks:candidates.length,
@@ -343,9 +353,11 @@ export function validateTutorPlan(input:ReplanInput,available:ReturnType<typeof 
   if(!row||!Number.isInteger(row.task)||!options[row.task]||selected.has(row.task)||Object.keys(row).length!==2)throw Error('家庭教師の課題番号が不正です。');
   selected.add(row.task);
   const option=options[row.task],{item,deadline,steps,retryDay,kept}=option;
+  const wbs=option.wbs?.hints.length?option.wbs:option.old?.tutor?.wbs;
+  const wbsDays=wbs?.hints.length?available.placements[row.task].days:[];
   if(!Array.isArray(row.days)||row.days.length!==steps.length||row.days.some((day:unknown,index:number)=>
    typeof day!=='string'||!Object.hasOwn(capacities,day)||deadline&&day>deadline||option.testDays.includes(day)||day<(kept.at(-1)?.day??option.earliestDay)||index>0&&day<row.days[index-1]||
-   retryDay&&(steps[index].phase==='review'||steps[index].phase==='check')&&day<=retryDay)){
+   wbsDays[index]&&day<wbsDays[index]||retryDay&&(steps[index].phase==='review'||steps[index].phase==='check')&&day<=retryDay)){
    throw Error('家庭教師の工程順・確定期限または学習枠と一致しません。');
   }
   for(const [index,step] of steps.entries())used[row.days[index]]=(used[row.days[index]]??0)+step.minutes;

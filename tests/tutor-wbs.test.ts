@@ -164,3 +164,33 @@ it('protects the new round after registration, skips test day, and holds a stale
   expect(taskDeadline(task, current, calendar).day).toBe(previousDay);
   expect(todayStudyChoices([task], current, day)).toMatchObject({ carryover: [], recommendations: [], recoveryWaiting: true });
 });
+
+it('uses the WBS day even with earlier free capacity and rejects a CLI reply that advances it',()=>{
+ const {plans}=reconcileWbs(raw,tasks,observedAt);
+ const input={current:null,previous:null,autoRevision:0,binding:'a'.repeat(64),today,observedAt,
+  tasks,wbs:plans,confirmedCapacities:{[today]:60,'2026-11-30':60,'2026-12-01':60,'2026-12-02':60,'2026-12-03':60}};
+ const evaluation=tutorInput(input,[task.unit]);
+ expect(evaluation.placements[0].days).toEqual([today,'2026-12-01','2026-12-01','2026-12-02','2026-12-03']);
+ expect(()=>validateTutorPlan(input,evaluation,[{task:0,days:[today,today,today,today,today]}],
+  'wbs-test',1,observedAt)).toThrow('工程順');
+ const later={...input,today:'2026-11-30',confirmedCapacities:{...input.confirmedCapacities,'2026-11-30':0}};
+ const res=tutorInput(later,[task.unit]);
+ expect(res.placements[0].days.slice(0,3)).toEqual(['2026-12-01','2026-12-02','2026-12-02']);
+});
+
+
+it('keeps the WBS date for remaining phases after a new exercise record',()=>{
+ const input={current:null,previous:null,autoRevision:0,binding:'a'.repeat(64),today,observedAt,
+  tasks,wbs:reconcileWbs(raw,tasks,observedAt).plans,
+  confirmedCapacities:{[today]:60,'2026-11-30':60,'2026-12-01':60,'2026-12-02':60,'2026-12-03':60}};
+ const before=tutorInput(input,[task.unit]);
+ const published=validateTutorPlan(input,before,before.placements,'wbs-test',1,observedAt)!;
+ const recordedAt=observedAt+100;
+ const updated=[{...tasks[0],updatedAt:recordedAt,task:{...task,planning:{...emptyPlan(),tutorProgress:{exerciseAt:recordedAt}}}}];
+ const next={...input,current:published.candidate,observedAt:recordedAt+100,tasks:updated,
+  wbs:reconcileWbs(raw,updated,observedAt).plans};
+ const after=tutorInput(next,[task.unit]);
+ expect(after.options[0].steps.map(step=>step.phase)).toEqual(['grading','correction','check']);
+ expect(after.placements[0].days).toEqual(['2026-12-01','2026-12-02','2026-12-03']);
+ expect(after.options[0].wbs?.hints).toEqual(published.candidate.items[0].tutor?.wbs?.hints);
+});

@@ -76,3 +76,30 @@ it('identifies unknown work, leaves manual work intact, and uses the calculation
  expect(result.plus30.byTask.get(calc.id)?.reason).toBe('毎日計算で実施');
  expect(result.plus30.byTask.get(unknown.id)?.reason).toBe('残工程の時間を確認');
 });
+
+it('follows the arithmetic WBS phase dates, keeps the Thursday deadline and carries only unfinished phases',()=>{
+ const practice=task('類題');
+ const days=[today,today,'2026-11-30','2026-12-01','2026-12-01','2026-12-02',last,next];
+ const phases=[step('exercise',12),step('grading',4),step('correction',5,true),step('exercise',15),
+  step('grading',4),step('correction',8,true),step('check',8),step('review',3)];
+ const entry={...item(practice),tutor:{...item(practice).tutor,remaining:phases,wbs:{...WBS('P1'),targetDay:'2026-12-04',
+  hints:phases.map((phase,i)=>({...phase,day:days[i],instruction:i===0?'図を使って考える':''}))}}};
+ const capacities={[today]:40,'2026-11-30':40,'2026-12-01':55,'2026-12-02':20,[last]:20,[next]:30};
+ const plan=planFor([entry],capacities);
+ const result=projectTutorDates([practice],plan,today,{});
+ expect(result.base.map(({phase,day})=>[phase,day])).toEqual([
+  ['exercise',today],['exercise','2026-12-01'],['grading','2026-12-01'],
+  ['correction','2026-12-01'],['correction','2026-12-02'],['check',last],
+ ]);
+ expect(result.base[0]).toMatchObject({instruction:'図を使って考える',wbsDay:today});
+ expect(result.base.at(-1)?.wbsDay).toBe(last);
+ expect(result.plus30.byTask.get(practice.id)?.deadline).toBe(last);
+ const moved=projectTutorDates([practice],plan,'2026-11-30',{'2026-11-30':0});
+ expect(moved.base.filter(phase=>phase.phase==='exercise').map(phase=>phase.day)).toEqual(['2026-12-01','2026-12-02']);
+ expect(practice.history).toEqual([]);
+ const graded={...practice,planning:{...emptyPlan(),tutorProgress:{assessment:{
+  at:Date.parse('2026-12-01T17:00:00+09:00'),count:0,questions:[],
+ }}}};
+ const live=projectTutorDates([graded],plan,'2026-12-02',{});
+ expect(live.base.map(phase=>phase.phase)).toEqual(['check']);
+});

@@ -5,6 +5,7 @@ import {addDays,type PlanningTask} from './model';
 import type {LearningSchedule,ScheduleItem} from './schedule';
 import {tutorStudyWindow} from './schedule-sync';
 import {tutorWorkflow,type TutorEstimate,type TutorStep} from './tutor-workflow';
+import {remainingWbsParts,wbsEarliestDay} from './tutor-wbs-days';
 import {workloadEvidence} from './workload';
 
 const sum=(steps:readonly {minutes:number}[])=>steps.reduce((n,step)=>n+step.minutes,0);
@@ -14,12 +15,12 @@ const comparePriority=(priority:string|undefined)=>priority==='P1'?0:priority===
 const horizon=42;
 const additionalExample=30;
 const latest=(...days:(string|null|undefined)[])=>days.filter((day):day is string=>!!day).sort(byDay).at(-1)!;
-type WorkPart=TutorEstimate&{from:string;until:string;newDay:boolean;beforeFixed?:string};
+type WorkPart=TutorEstimate&{from:string;until:string;newDay:boolean;beforeFixed?:string;wbsDay?:string;instruction?:string};
 type DraftKind='available'|'additional'|'recovery';
-export type DraftStep=TutorStep&{taskId:string;kind:DraftKind;additionalMinutes:number};
+export type DraftStep=TutorStep&{taskId:string;kind:DraftKind;additionalMinutes:number;wbsDay?:string;instruction?:string};
 type QueueItem={parts:WorkPart[];day:string};
 type DraftTask={
- task:PlanningTask; deadline:string|null; recovery:boolean; priority?:'P1'|'P2'|'P3'; fixed:TutorStep[];
+ task:PlanningTask; deadline:string|null; recovery:boolean; priority?:'P1'|'P2'|'P3'; targetDay?:string; fixed:TutorStep[];
  dated:boolean; reason:string|null; parts:WorkPart[]; earliest:string;
 };
 const fallbackReason='残工程の時間を確認';
@@ -55,15 +56,13 @@ function taskDraftParts(task:PlanningTask,item:ScheduleItem,all:PlanningTask[],p
   const next=fixed.find(step=>phases.indexOf(step.phase)>phases.indexOf(phase))?.day;
   const from=latest(earliest,prev,same.at(-1)?.day,retryDay&&(phase==='review'||phase==='check')?addDays(retryDay,1):null);
   const until=next&&next<last?next:last;
-  const laps=phase==='exercise'&&stageHints.length>1&&sum(stageHints)===total?stageHints.map(hint=>hint.minutes):[total];
-  let covered=booked;
-  for(const [index,minutes] of laps.entries()){
-   const pending=minutes-Math.min(covered,minutes);
-   const followsExercise=index>0&&covered===0&&parts.at(-1)?.phase==='exercise';
-   const followsBookedExercise=index>0&&covered===0&&!followsExercise&&same.length>0;
-   if(pending)parts.push({phase,minutes:pending,conditional,estimated:true,
-    from:followsBookedExercise?addDays(from,1):from,until,newDay:followsExercise,beforeFixed:next});
-   covered=Math.max(0,covered-minutes);
+  for(const {minutes,hint,previousDay} of remainingWbsParts(phase,total,booked,tutor?.wbs)){
+   const distinct=!!(previousDay&&hint&&previousDay<hint.day&&hint.day<=until);
+   const followsPart=distinct&&parts.at(-1)?.phase===phase;
+   const afterBooked=distinct&&!followsPart&&same.length?addDays(same.at(-1)!.day,1):from;
+   const start=wbsEarliestDay(latest(from,afterBooked),hint?.day,until);
+   parts.push({phase,minutes,conditional,estimated:true,from:start,until,newDay:followsPart,beforeFixed:next,
+    wbsDay:hint?.day,instruction:hint?.instruction});
   }
  }
  return {parts,reason:null};
@@ -82,7 +81,7 @@ function addWork(queue:Map<string,QueueItem>,days:readonly string[],room:Record<
    const minutes=Math.min(room[day],part.minutes);
    room[day]-=minutes;
    steps.push({taskId,day,phase:part.phase,minutes,conditional:part.conditional,estimated:true,kind,
-    additionalMinutes:kind==='additional'?minutes:0});
+    additionalMinutes:kind==='additional'?minutes:0,wbsDay:part.wbsDay,instruction:part.instruction});
    job.day=day;
    if(minutes===part.minutes)job.parts.shift();
    else job.parts[0]={...part,minutes:part.minutes-minutes,newDay:false};
@@ -120,9 +119,9 @@ export function projectTutorDates(tasks:PlanningTask[],plan:LearningSchedule|nul
    !!task.planning?.ranges.some(range=>range.day&&range.day>=today);
   const dated=fixed.length>0||manual;
   const deferred=tutorWorkflow(task).deferredDay;
-  const earliest=latest(today,startDay,deferred&&addDays(deferred,1));
+  const earliest=wbsEarliestDay(latest(today,startDay,deferred&&addDays(deferred,1)),item.tutor?.wbs?.startDay,deadline);
   const row={task,deadline:deadlines[0]??null,recovery:!!recoveryDeadline,
-   priority:item.tutor?.wbs?.priority, fixed,dated,earliest};
+   priority:item.tutor?.wbs?.priority,targetDay:item.tutor?.wbs?.targetDay, fixed,dated,earliest};
   if(item.tutor?.wbs?.calculation||isCalculationTask(task)){
    rows.push({...row,parts:[],reason:'毎日計算で実施'});
    continue;
@@ -137,7 +136,7 @@ export function projectTutorDates(tasks:PlanningTask[],plan:LearningSchedule|nul
  }
  rows.sort((a,b)=>Number(a.recovery)-Number(b.recovery)||
   comparePriority(a.priority)-comparePriority(b.priority)||
-  byDay(a.deadline??'9999',b.deadline??'9999')||
+  byDay(a.deadline??'9999',b.deadline??'9999')||byDay(a.targetDay??'9999',b.targetDay??'9999')||
   Number(b.task.status==='in_progress')-Number(a.task.status==='in_progress')||
   Number(a.parts[0]?.phase==='exercise')-Number(b.parts[0]?.phase==='exercise')||a.task.id.localeCompare(b.task.id));
  const capacities=Object.fromEntries(days.map(day=>{
