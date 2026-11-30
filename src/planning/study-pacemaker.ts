@@ -1,7 +1,9 @@
 import { boundProposals, displayItem, visibleTutorSteps } from './gantt-display';
 import { assignmentsOn, rangeFinished } from './child-study';
-import { validDay, type PlanningTask } from './model';
+import { addDays, validDay, type PlanningTask } from './model';
 import type { LearningSchedule } from './schedule';
+import type { TutorDateProjection } from './tutor-dates';
+import { isCalculationTask } from '../daily-calculation-view';
 import { confirmedStudyTests, DEFAULT_CALENDAR, roundStudyStart, type EventCalendar } from './events';
 import { pendingRecoveryDeadline, tutorDeadlines } from './schedule-sync';
 import { tutorWorkflow } from './tutor-workflow';
@@ -33,7 +35,7 @@ export function tutorAgenda(tasks: PlanningTask[], plan: LearningSchedule | null
 
 export function laterStudyCandidates(tasks: PlanningTask[], plan: LearningSchedule | null, today: string, calendar: EventCalendar) {
   return tasks.flatMap(task => {
-    if (task.status === 'completed') return [];
+    if (task.status === 'completed' || isCalculationTask(task)) return [];
     const item = displayItem(task, plan);
     const state = tutorWorkflow(task);
     if (item.tutor?.wbs?.calculation || item.tutor && !state.phases.length) return [];
@@ -56,6 +58,61 @@ const retryLater = (state: TutorState, today: string) =>
   state.phases[0] === 'review' && state.retryDay !== null && state.retryDay >= today;
 const canRecommend = (state: TutorState, today: string) => state.deferredDay !== today && !retryLater(state, today);
 const phasePriority = { correction: 0, grading: 1, review: 2, check: 3, exercise: 4 } as const;
+
+export function todayTutorFocus(
+  projection: TutorDateProjection,
+  calendar: EventCalendar,
+  today: string,
+  occupied: ReadonlySet<string>,
+  requiredCount: number,
+  calculationMinutes: number,
+) {
+  const scenario = projection.plus30;
+  const day = scenario.byDate.get(today);
+  const tests = confirmedStudyTests(calendar);
+  if (!day || day.confirmed && day.saved === 0 || tests.some(event => event.day === today)) {
+    return { required: [], optional: [] };
+  }
+  const nearTests = new Set(tests.filter(event => event.day > today && event.day <= addDays(today, 7)).flatMap(event => event.rounds));
+  const base = projection.base.filter(step => step.day === today && !step.conditional);
+  const candidates = [...scenario.byTask.values()].flatMap(row => {
+    const { task } = row;
+    if (occupied.has(task.id) || row.recovery) return [];
+    const state = tutorWorkflow(task);
+    const phase = state.phases[0];
+    const part = row.parts[0];
+    if (!part || part.phase !== phase || part.conditional || part.from > today || part.until < today ||
+        !canRecommend(state, today) || row.fixed.some(step => step.phase === phase && step.day >= today)) return [];
+    return [{ task, phase, minutes: part.minutes, instruction: part.instruction,
+      priority: row.priority, deadline: row.deadline, targetDay: row.targetDay, nearTest: nearTests.has(task.unit) }];
+  }).sort((a, b) =>
+    (a.priority ?? 'P3').localeCompare(b.priority ?? 'P3') ||
+    Number(b.nearTest) - Number(a.nearTest) ||
+    (a.deadline ?? '9999').localeCompare(b.deadline ?? '9999') ||
+    phasePriority[a.phase] - phasePriority[b.phase] ||
+    Number(b.task.status === 'in_progress') - Number(a.task.status === 'in_progress') ||
+    (a.targetDay ?? '9999').localeCompare(b.targetDay ?? '9999') ||
+    a.task.id.localeCompare(b.task.id));
+  const required: typeof candidates = [], optional: typeof candidates = [];
+  let room = Math.max(0, (day.saved ?? 0) - day.booked - day.spent - calculationMinutes);
+  for (const entry of candidates) {
+    const minutes = base.filter(step => step.taskId === entry.task.id && step.phase === entry.phase)
+      .reduce((total, step) => total + step.minutes, 0);
+    const fits = minutes > 0 && minutes <= room;
+    if (fits && required.length + requiredCount < 4) {
+      required.push({ ...entry, minutes });
+      room -= minutes;
+      continue;
+    }
+    const urgent = entry.priority === 'P1' || entry.priority === 'P2' || entry.phase !== 'exercise' ||
+      entry.task.status === 'in_progress' && (entry.nearTest || !!entry.deadline && entry.deadline <= addDays(today, 3));
+    if (optional.length < 2 && (fits || !day.confirmed && urgent)) {
+      optional.push(fits ? { ...entry, minutes } : entry);
+      if (fits) room -= minutes;
+    }
+  }
+  return { required, optional };
+}
 
 export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule | null, today: string) {
   const calendar = plan?.calendar ?? DEFAULT_CALENDAR;

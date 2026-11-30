@@ -2,9 +2,9 @@ import { useMemo } from 'react';
 import type { PlanningTask } from '../planning/model';
 import type { LearningSchedule } from '../planning/schedule';
 import type { TutorDateProjection } from '../planning/tutor-dates';
-import { nextSavedStudy, todayStudyChoices } from '../planning/study-pacemaker';
+import { nextSavedStudy, todayStudyChoices, todayTutorFocus } from '../planning/study-pacemaker';
 import { confirmedStudyTests, DEFAULT_CALENDAR, roundStudyStart } from '../planning/events';
-import { tutorPhaseNames, tutorWorkflow, type TutorPhase } from '../planning/tutor-workflow';
+import { tutorPhaseNames, type TutorPhase } from '../planning/tutor-workflow';
 import { SUBJECTS } from '../review/model';
 import './ChildStudy.css';
 
@@ -86,29 +86,26 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, today, capacity, capac
     requiredMinutes += entry.minutes;
     if (capacityForToday !== undefined && requiredMinutes > capacityForToday) overCapacity.add(entry.task.id);
   }
-  const occupied = new Set([...due, ...manual, ...carryover].map(entry => entry.task.id));
-  const draftDay = tutorDates.plus30.byDate.get(today);
-  const draftToday = [...tutorDates.plus30.byTask.values()].flatMap(row => {
-    if (occupied.has(row.task.id) || row.recovery) return [];
-    const nextStep = tutorWorkflow(row.task).phases[0];
-    const steps = row.steps.filter(step => step.day === today && step.phase === nextStep && step.kind !== 'recovery');
-    if (!steps.length || row.parts[0]?.from > today) return [];
-    return [{ row, step: steps[0], minutes: steps.reduce((sum, step) => sum + step.minutes, 0),
-      needsTime: steps.some(step => step.kind === 'additional') }];
-  });
-  const canShowDrafts = !capacityLoading && (!loading || tasks.length > 0);
-  const runnable = canShowDrafts ? draftToday.filter(entry => !entry.needsTime) : [];
-  const focusCount = required.length + manual.length + Number(!!calculation);
-  const focus = runnable.filter(entry => entry.row.priority === 'P1' || entry.row.priority === 'P2' || entry.step.phase !== 'exercise')
-    .slice(0, Math.max(0, 4 - focusCount));
-  const optionalDrafts = runnable.filter(entry => !focus.includes(entry)).slice(0, 3);
-  const extraTime = canShowDrafts && draftToday.some(entry => entry.needsTime);
-  const draftCorrections = draftDay?.steps.filter(step => step.conditional && step.kind !== 'recovery') ?? [];
-  const nextDraft = tutorDates.plus30.steps.find(step => step.day > today && step.kind !== 'recovery');
-  const hasToday = due.length > 0 || manual.length > 0 || !!calculation || focus.length > 0 || optionalDrafts.length > 0;
   const fallbackReady = !capacityLoading && (!loading || tasks.length > 0);
+  const occupied = new Set([...due, ...manual, ...carryover].map(entry => entry.task.id));
+  const { required: focus, optional: optionalDrafts } = fallbackReady && !paused
+    ? todayTutorFocus(tutorDates, calendar, today, occupied, required.length + manual.length + Number(!!calculation), calculationMinutes)
+    : { required: [], optional: [] };
+  for (const { task } of [...focus, ...optionalDrafts]) occupied.add(task.id);
+  const draftDay = tutorDates.plus30.byDate.get(today);
+  const draftCorrections = new Map<string, number>();
+  for (const step of draftDay?.steps ?? []) {
+    if (step.conditional && step.kind !== 'recovery' && !occupied.has(step.taskId)) {
+      draftCorrections.set(step.taskId, (draftCorrections.get(step.taskId) ?? 0) + step.minutes);
+    }
+  }
+  const nextDraft = tutorDates.plus30.steps.find(step => step.day > today && step.kind !== 'recovery' && !occupied.has(step.taskId));
+  const hasToday = due.length > 0 || manual.length > 0 || !!calculation || focus.length > 0 || optionalDrafts.length > 0;
   const showCarryover = fallbackReady && carryover.length > 0;
-  const unscheduled = recommendations.filter(({ task }) => !tutorDates.plus30.byTask.get(task.id)?.steps.length);
+  const unscheduled = capacity === undefined && !optionalDrafts.length ? recommendations.filter(({ task }) => {
+    const row = tutorDates.plus30.byTask.get(task.id);
+    return !occupied.has(task.id) && !row?.dated && !row?.steps.length && (!row?.parts[0] || row.parts[0].from <= today);
+  }).slice(0, 2) : [];
   const showRecommendations = fallbackReady && unscheduled.length > 0;
   const showPreview = !loading && (paused || !hasToday && !showCarryover && !showRecommendations);
   const saved = showPreview ? nextSavedStudy(tasks, plan, today) : undefined;
@@ -135,9 +132,9 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, today, capacity, capac
       notes={notes} paused={paused} onOpen={() => onOpen(task.id)} />;
   };
 
-  const draftCard = ({ row, step, minutes }: typeof draftToday[number]) =>
-    <StudyCard key={row.task.id} task={row.task} phase={step.phase} minutes={minutes}
-      notes={step.instruction ? [step.instruction] : undefined} onOpen={() => onOpen(row.task.id, true)} />;
+  const draftCard = ({ task, phase, minutes, instruction }: typeof focus[number]) =>
+    <StudyCard key={task.id} task={task} phase={phase} minutes={minutes}
+      notes={instruction ? [instruction] : undefined} onOpen={() => onOpen(task.id, true)} />;
 
   return <section className="child-study today-study-plan" aria-label="今日の学習プラン">
     <header className="child-heading">
@@ -153,7 +150,6 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, today, capacity, capac
           <p role="status">時間が足りなければ、上から進めて残りは次の学習に回そう。</p>}
         <ol className="child-cards today-study-list">
           {required.map(tutorCard)}
-          {!paused && focus.map(draftCard)}
           {manual.map(({ task, scopes, knownMinutes }) =>
             <StudyCard key={task.id} task={task} scopes={scopes} minutes={knownMinutes} paused={paused} onOpen={() => onOpen(task.id)} />)}
           {!paused && calculation && <li className="child-card min-w-0">
@@ -161,28 +157,27 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, today, capacity, capac
             {calculation.hints.map(hint => <p key={hint.phase}>{tutorPhaseNames[hint.phase]} 約{hint.minutes}分。{hint.instruction}</p>)}
             <button type="button" className="child-start" onClick={() => onOpen(calculation.task.id)}>毎日計算を開く</button>
           </li>}
+          {!paused && focus.map(draftCard)}
         </ol>
       </section>}
     {!paused && <>
       {(required.length > 0 || focus.length > 0) &&
         <p className="today-study-origin">途中で終えるときは、課題を開いて時間を保存し「今日はここまで」を押しましょう。</p>}
-      {extraTime && <p className="today-study-origin">時間を足せばできる課題もあります。おうちの人と
-        <button type="button" className="child-secondary" onClick={onSchedule}>これからの予定を確認</button></p>}
-      {fallbackReady && !runnable.length && nextDraft && <section aria-label="次の仮日程" className="today-study-group">
+      {fallbackReady && !focus.length && !optionalDrafts.length && nextDraft && <section aria-label="次の仮日程" className="today-study-group">
         <h3>次の仮日程</h3>
         <p>{shortDay(nextDraft.day)} {tutorDates.plus30.byTask.get(nextDraft.taskId)?.task.title}の{tutorPhaseNames[nextDraft.phase]}（約{nextDraft.minutes}分）
           {nextDraft.kind === 'additional' && '・おうちの人と時間を確認'}</p>
         <button type="button" className="child-secondary" onClick={onSchedule}>仮日程を確認</button>
       </section>}
       {(optional.length > 0 || fallbackReady && optionalDrafts.length > 0) && <section aria-label="余裕があれば" className="today-study-group">
-        <h3>余裕があれば</h3><ol className="child-cards today-study-list">{optional.map(tutorCard)}{fallbackReady && optionalDrafts.map(draftCard)}</ol>
+        <h3>余裕があれば</h3><ol className="child-cards today-study-list">{optional.map(tutorCard)}{optionalDrafts.map(draftCard)}</ol>
       </section>}
-      {(conditional.length > 0 || fallbackReady && draftCorrections.length > 0) && <section aria-label="採点結果次第" className="today-study-group">
+      {(conditional.length > 0 || fallbackReady && draftCorrections.size > 0) && <section aria-label="採点結果次第" className="today-study-group">
         <h3>採点結果次第</h3><p>まちがいがあったときの解き直し枠です。</p>
         <ul>{conditional.map(({ task, state }) => <li key={task.id}>{task.title}
           {state.phases[0] === 'grading' && <button type="button" className="child-secondary" onClick={() => onOpen(task.id)}>先に採点する</button>}
-        </li>)}{fallbackReady && draftCorrections.map((step,index) => <li key={step.taskId+index}>
-          {tutorDates.plus30.byTask.get(step.taskId)?.task.title} 約{step.minutes}分（仮日程）
+        </li>)}{fallbackReady && [...draftCorrections].map(([id, minutes]) => <li key={id}>
+          {tutorDates.plus30.byTask.get(id)?.task.title} 約{minutes}分
         </li>)}</ul>
       </section>}
       {showCarryover && <section aria-label="持ち越し" className="today-study-group">
