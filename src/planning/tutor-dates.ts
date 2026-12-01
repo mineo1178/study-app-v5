@@ -30,7 +30,7 @@ const recoveryReason='回復学習の別枠未承認';
 
 function taskDraftParts(task:PlanningTask,item:ScheduleItem,all:PlanningTask[],plan:LearningSchedule|null,
  earliest:string,last:string,fixed:TutorStep[]){
- const {phases,count,retryDay}=tutorWorkflow(task);
+ const {phases,count,retryDay,exerciseProgress}=tutorWorkflow(task);
  const tutor=item.tutor;
  const hints=tutor?.wbs?.hints??[];
  const saved=[...tutor?.steps??[],...tutor?.remaining??[]];
@@ -52,7 +52,9 @@ function taskDraftParts(task:PlanningTask,item:ScheduleItem,all:PlanningTask[],p
   const same=fixed.filter(step=>step.phase===phase);
   const booked=sum(same);
   if(!knownMinutes&&!fallback&&!booked)return {parts,reason:fallbackReason};
-  const total=Math.max(booked,knownMinutes||Math.ceil(fallback??0));
+  const estimate=knownMinutes||Math.ceil(fallback??0);
+  const total=Math.max(booked,phase==='exercise'&&exerciseProgress?
+   Math.ceil(estimate*(exerciseProgress.total-exerciseProgress.done)/exerciseProgress.total):estimate);
   const prev=fixed.filter(step=>phases.indexOf(step.phase)<phases.indexOf(phase)).at(-1)?.day;
   const next=fixed.find(step=>phases.indexOf(step.phase)>phases.indexOf(phase))?.day;
   const from=latest(earliest,prev,same.at(-1)?.day,retryDay&&(phase==='review'||phase==='check')?addDays(retryDay,1):null);
@@ -103,15 +105,19 @@ export function projectTutorDates(tasks:PlanningTask[],plan:LearningSchedule|nul
  const end=days.at(-1)!;
  const tests=new Set(confirmedStudyTests(calendar).map(event=>event.day));
  const adopted=new Map(plan?.items.map(item=>[item.taskId,item]));
- const scheduled=bookedScheduleMinutes(tasks,adopted.values());
+ const liveItems=new Map(tasks.flatMap(task=>{
+  const item=adopted.get(task.id);
+  return item?[[task.id,item.tutor?{...item,tutor:{...item.tutor,steps:visibleTutorSteps(task,item)}}:item] as const]:[];
+ }));
+ const scheduled=bookedScheduleMinutes(tasks,liveItems.values());
  const rows:DraftTask[]=[];
  let usedToday=0;
  for(const task of tasks){
   const item=displayItem(task,plan);
   const timeToday=Math.ceil(task.history.filter(session=>!session.operationCheck&&session.reviewStatus!=='pending'&&
    historyDay(session)===today).reduce((n,session)=>n+session.duration,0)/60);
-  const adoptedItem=adopted.get(task.id);
-  const taskBooked=bookedScheduleMinutes([task],adoptedItem?[adoptedItem]:[])[today]??0;
+  const adoptedItem=adopted.get(task.id),liveItem=liveItems.get(task.id);
+  const taskBooked=bookedScheduleMinutes([task],liveItem?[liveItem]:[])[today]??0;
   usedToday+=Math.max(0,timeToday-taskBooked);
   if(task.status==='completed')continue;
   const {fixed:deadlines,deadline,recoveryDeadline,startDay}=tutorStudyWindow(task,plan,adoptedItem,today,calendar);

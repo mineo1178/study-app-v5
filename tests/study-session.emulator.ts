@@ -1,9 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initializeApp, deleteApp, type FirebaseApp } from "firebase/app";
-import { collection, connectFirestoreEmulator, disableNetwork, doc, enableNetwork, getDocFromServer, getDocsFromServer, getFirestore, setDoc, terminate, Timestamp, type Firestore } from "firebase/firestore";
+import { collection, connectFirestoreEmulator, disableNetwork, doc, enableNetwork, getDocFromCache, getDocFromServer, getDocsFromServer, getFirestore, onSnapshot, setDoc, terminate, Timestamp, type Firestore } from "firebase/firestore";
 import { commitStudySessionOperation, drainStudySessionOperations, getStudySessionId, type SessionTask, type StudySessionOperation } from "../src/study-session";
 import { getSessionActivityPoints, getUnclaimedRewards } from "../src/game/rewards";
 import { seedFamily } from "./emulator-admin";
+
+import { emptyPlan, type PlanningTask } from "../src/planning/model";
+import { saveTaskPlan } from "../src/planning/repository";
+import { recordTutorAction, tutorWorkflow } from "../src/planning/tutor-workflow";
+import { scheduleTask } from "./schedule-fixture";
 
 const endpoint = process.env.FIRESTORE_EMULATOR_HOST;
 if (!endpoint || !/^127\.0\.0\.1:\d+$/.test(endpoint)) throw new Error("FIRESTORE_EMULATOR_HOST must be an explicit localhost emulator endpoint");
@@ -36,6 +41,44 @@ describe("two independent Firestore clients", () => {
     await Promise.all(clients.map((client) => terminate(client)));
     await Promise.all(apps.map((app) => deleteApp(app)));
   });
+ it("streams saved tutor progress to a second device after reconnect and reload",async()=>{
+  const path=await fixture();
+  const family=path.split("/")[1];
+  const first=doc(clients[0],path,"tutor-progress"),second=doc(clients[1],path,"tutor-progress");
+  const task={...scheduleTask,id:"tutor-progress",status:"in_progress" as const,planning:emptyPlan(),history:[]};
+  await setDoc(first,task);
+  await getDocFromServer(second);
+  await disableNetwork(clients[1]);
+  const cached=await getDocFromCache(second);
+  expect(cached.metadata.fromCache).toBe(true);
+  expect(cached.data()?.planning.tutorProgress).toBeUndefined();
+  const at=Date.parse("2026-11-30T10:00:00+09:00");
+  const exercised=recordTutorAction(task,task.planning,{phase:"exercise"},at);
+  await saveTaskPlan(clients[0],family,task.id,0,exercised,()=>true,false,undefined,{action:{phase:"exercise"},at});
+  const firstSave=(await getDocFromServer(first)).data()!.planning;
+  const next={...task,planning:firstSave};
+  const action={phase:"grading" as const,count:1,questions:["4"]};
+  const graded=recordTutorAction(next,firstSave,action,at+1000);
+  await saveTaskPlan(clients[0],family,task.id,firstSave.revision,graded,()=>true,false,undefined,{action,at:at+1000});
+  const streamed=await new Promise<PlanningTask>((resolve,reject)=>{
+   const stop=onSnapshot(second,{includeMetadataChanges:true},snapshot=>{
+    const data=snapshot.data() as PlanningTask|undefined;
+    if(snapshot.metadata.fromCache||snapshot.metadata.hasPendingWrites||!data?.planning?.tutorProgress?.assessment)return;
+    stop();
+    resolve(data);
+   },reject);
+   void enableNetwork(clients[1]).catch(error=>{stop();reject(error);});
+  });
+  expect(tutorWorkflow(streamed).phases[0]).toBe("correction");
+  expect(streamed.history).toEqual(task.history);
+  const app=initializeApp({projectId,apiKey:"emulator-only"},"tutor-reload-"+Date.now());
+  const reloaded=getFirestore(app);
+  connectFirestoreEmulator(reloaded,"127.0.0.1",port,{mockUserToken:{sub:"session-client-1"}});
+  try{
+   const fresh=(await getDocFromServer(doc(reloaded,path,task.id))).data() as PlanningTask;
+   expect(fresh.planning).toEqual(streamed.planning);
+  }finally{await terminate(reloaded);await deleteApp(app);}
+ });
   it("A START then B START leaves only B active", async () => {
     const path = await fixture(); const a = task("a"); const b = task("b");
     await Promise.all([setDoc(doc(clients[0], path, "a"), a), setDoc(doc(clients[1], path, "b"), b)]);

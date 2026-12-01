@@ -23,6 +23,21 @@ export function validateQuestionPlan(p:QuestionPlan){
  const sum={first:0,grading:0,mastery:0};for(const [d,q]of Object.entries(p.daily).sort()){if(!date(d)||p.targetDay&&d>p.targetDay||!q||keys.some(k=>!number(q[k])))throw Error('日付・日別問題数を確認してください。');for(const k of keys)sum[k]+=q[k];if(!p.total||keys.some(k=>sum[k]>p.total!)||sum.grading>sum.first||sum.mastery>sum.grading)throw Error('日別数量は演習→採点→直し完了の順で、総問題数以内にしてください。');}
 }
 export const readyScope=(s:QuestionScope|undefined)=>!!s&&s.confirmed&&s.weights.confirmed&&!!s.total&&!!s.label;
+export function liveQuestionMeasurement(task:PlanningTask){
+ const saved=task.planning?.questionMeasurement,progress=task.planning?.tutorProgress;
+ if(!saved?.confirmed||!saved.total||!progress)return saved;
+ try{validateQuestionMeasurement(saved);}catch{return saved;}
+ const total=saved.total,report=progress.assessment;
+ const newerReport=report&&report.at>=saved.observedAt&&report.count<=total?report:null;
+ const firstDone=newerReport||(progress.exerciseAt??0)>=saved.observedAt?total:saved.firstDone;
+ const graded=newerReport?total:saved.graded;
+ const redoNeeded=newerReport?newerReport.count:saved.redoNeeded;
+ const corrected=(progress.correctedAt??0)>=Math.max(saved.observedAt,newerReport?.at??0);
+ const redoDone=corrected&&graded===total&&redoNeeded!==null&&(newerReport||saved.correctionStatus==='required')?redoNeeded:newerReport?0:saved.redoDone;
+ return {...saved,firstDone,graded,redoNeeded,redoDone,
+  correctionStatus:newerReport?(newerReport.count===0?'none':'required') as 'none'|'required':saved.correctionStatus,
+  noErrorsConfirmed:newerReport?newerReport.count===0:saved.noErrorsConfirmed};
+}
 export function questionActual(m:QuestionMeasurement|undefined){
  if(m){try{validateQuestionMeasurement(m);}catch{return null;}}
  if(!m||!readyScope(m)||m.firstDone===null||m.graded===null)return null;
@@ -34,12 +49,12 @@ export function questionDaily(p:QuestionPlan|undefined){
  const w=p.weights,total=p.total!*(w.first+w.grading+w.mastery);return Object.fromEntries(Object.entries(p.daily).map(([d,q])=>[d,100*(q.first*w.first+q.grading*w.grading+q.mastery*w.mastery)/total]));
 }
 export function questionComparison(task:PlanningTask,item:{questionPlan?:QuestionPlan;baseline:{targetDay:string|null}},today:string){
- const m=task.planning?.questionMeasurement,p=task.planning?.questionPlan??item.questionPlan,g=task.planning?.questionGoal;
+ const m=liveQuestionMeasurement(task),p=task.planning?.questionPlan??item.questionPlan,g=task.planning?.questionGoal;
  if(!m&&!p&&!g)return null;const actual=questionActual(m),compatible=(v:QuestionPlan|undefined)=>!!m&&!!v&&scopeKey(m)===scopeKey(v),manualDaily=compatible(p)?questionDaily(p):null,goalDaily=!item.baseline.targetDay&&compatible(g?.plan)?questionDaily(g?.plan):null;
  const expected=(d:Record<string,number>|null)=>d?Object.entries(d).reduce((n,[day,q])=>n+(day<=today?q:0),0):null,planned=expected(manualDaily),fixed=expected(goalDaily);
  return{actual,planned,fixed,referenceDaily:questionDaily(p),manualDaily:manualDaily??{},goalDaily:goalDaily??{},manual:actual&&planned!==null?{expected:planned,points:actual.percent-planned}:null,goal:actual&&fixed!==null?{expected:fixed,points:actual.percent-fixed}:null};
 }
-export function questionWeight(task:PlanningTask){return questionActual(task.planning?.questionMeasurement);}
+export function questionWeight(task:PlanningTask){return questionActual(liveQuestionMeasurement(task));}
 export function updateQuestion(task:PlanningTask,change:{measurement?:QuestionMeasurement;plan?:QuestionPlan;goal?:QuestionPlan;reason?:string},now:number):TaskPlan{
  const old=task.planning??{schemaVersion:1 as const,revision:0,endDay:'',deadline:'',ranges:[],baseline:null,baselineHistory:[]},next=structuredClone(old);
  if(change.measurement){validateQuestionMeasurement(change.measurement);if(old.questionMeasurement)next.questionMeasurementHistory=[...old.questionMeasurementHistory??[],structuredClone(old.questionMeasurement)];next.questionMeasurement=change.measurement;}

@@ -87,8 +87,9 @@ export function tutorWorkflow(task: PlanningTask) {
   const correctedAt = progress?.correctedAt ?? 0;
   const corrected = count === 0 || count !== null && (correctedAt >= gradingAt && correctedAt > 0 ||
     !useReport && (all('corrected') || !!measuredGrading && (measuredGrading.redoDone ?? 0) >= count));
-  const gradedHistory = task.history.some(entry => !entry.operationCheck && entry.reviewStatus !== 'pending' &&
-    entry.attemptType === 'first' && entry.graded === true);
+  const gradedHistory = !!measurement?.confirmed && !!measurement.total && task.history.some(entry =>
+    !entry.operationCheck && entry.reviewStatus !== 'pending' && entry.attemptType === 'first' &&
+    entry.graded === true && entry.units === measurement.total);
   const graded = !!reported || !!measuredGrading || all('graded') || gradedHistory;
   const firstDone = graded || !!(progress?.exerciseAt || all('done') ||
     measurement?.confirmed && measurement.firstDone === measurement.total);
@@ -100,8 +101,16 @@ export function tutorWorkflow(task: PlanningTask) {
   const retry = !!check && !check.passed;
   if (retry && !(progress?.reviewedAt && progress.reviewedAt > check.at)) phases.push('review');
   if (!check?.passed || !corrected) phases.push('check');
-  return { phases, count, questions, graded, corrected, retryDay: retry ? getJstDay(check.at) : null,
+  return { phases, count, questions, graded, corrected,
+    exerciseProgress: measurement?.confirmed && measurement.total && measurement.firstDone !== null
+      ? { done: measurement.firstDone, total: measurement.total } : null,
+    retryDay: retry ? getJstDay(check.at) : null,
     deferredDay: progress?.deferredAt ? getJstDay(progress.deferredAt) : null };
+}
+
+export function tutorStepPending(state: ReturnType<typeof tutorWorkflow>, step: TutorStep) {
+  return state.phases.includes(step.phase) && step.day !== state.deferredDay &&
+    (!(step.phase === 'review' || step.phase === 'check') || !state.retryDay || step.day > state.retryDay);
 }
 
 export function recordTutorAction(task: PlanningTask, plan: TaskPlan, action: TutorRecordAction, now: number): TaskPlan {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PlanningTask } from '../planning/model';
-import { tutorPhaseNames, tutorWorkflow, type TutorRecordAction, type TutorPlan, type TutorStep } from '../planning/tutor-workflow';
+import { tutorPhaseNames, tutorStepPending, tutorWorkflow, type TutorRecordAction, type TutorPlan, type TutorStep } from '../planning/tutor-workflow';
 
 export type TutorSave = (task: PlanningTask, action: TutorRecordAction) => Promise<void>;
 
@@ -18,8 +18,8 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, prov
   const state = tutorWorkflow(task);
   const next = state.phases[0];
   const date = day ?? plan.steps.find(step => step.phase === next)?.day;
-  const steps = plan.steps.filter(step => step.day === date && state.phases.includes(step.phase));
-  const scheduled = plan.steps.filter(step => step.day >= today && state.phases.includes(step.phase));
+  const steps = plan.steps.filter(step => step.day === date && tutorStepPending(state,step));
+  const scheduled = plan.steps.filter(step => step.day >= today && tutorStepPending(state,step));
   const remaining = plan.remaining?.filter(step => state.phases.includes(step.phase)) ?? [];
   const unlisted = state.phases.filter(phase=>!scheduled.some(step=>step.phase===phase)&&!remaining.some(step=>step.phase===phase));
   const canReview = !state.retryDay || today > state.retryDay;
@@ -63,10 +63,10 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, prov
   const showNumbers = (next === 'correction' || next === 'review' || next === 'check') && state.questions.length > 0;
   const timerPending = task.isRunning || (task.currentDuration ?? 0) > 0;
   const deferred = state.deferredDay === today;
-  const blocked = saving || timerPending || deferred;
+  const blocked = saving || timerPending || deferred || task.pendingSync;
   const showAssessment = next === 'grading' || next === 'correction' && missingNumbers;
 
-  const nextMinutes = plan.steps.find(step => step.phase === next && step.day >= today)?.minutes ??
+  const nextMinutes = scheduled.find(step => step.phase === next)?.minutes ??
     provisionalSteps?.find(step => step.phase === next && step.day === today)?.minutes ??
     plan.remaining?.find(step => step.phase === next)?.minutes;
   const splitPhase = (next === 'exercise' || next === 'correction') &&
@@ -85,7 +85,7 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, prov
     {!guided && <>
       <p>{task.materialName} ／ {task.title}</p>
       <p>範囲 {plan.scope ?? '未確認'}</p>
-      {plan.steps.length > 0 && <p>配置済みの工程 {plan.steps[0].day} 〜 {plan.steps.at(-1)!.day}</p>}
+      {scheduled.length > 0 && <p>配置済みの残工程 {scheduled[0].day} 〜 {scheduled.at(-1)!.day}</p>}
       {plan.recoveryDeadline && <p className="sheet-deadline-badge sheet-deadline-overdue">期限後の回復予定（確定期限 {plan.recoveryDeadline}）</p>}
     </>}
     {!guided && steps.length > 0 && <ul>{steps.map((step, index) => <li key={index}>
@@ -109,11 +109,12 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, prov
       <p>理解確認までできました。</p>}
     {guided && plan.scope && <p>範囲 {plan.scope}</p>}
     {hint?.instruction && (guided || !steps.some(step=>step.phase===next&&step.day===hint.day)) && <p>{hint.instruction}</p>}
-    {!guided && !!plan.wbs?.hints.length && <details><summary>WBSの工程案</summary><ul>
-      {plan.wbs.hints.filter(entry=>state.phases.includes(entry.phase)||entry.phase==='review').map(entry=>
+    {!guided && !!plan.wbs?.hints.length && <details><summary>残工程のWBS根拠</summary><ul>
+      {plan.wbs.hints.filter(entry=>state.phases.includes(entry.phase)).map(entry=>
         <li key={entry.day+entry.phase}>{entry.day} {tutorPhaseNames[entry.phase]} 約{entry.minutes}分。{entry.instruction}</li>)}
     </ul></details>}
     {guided && timerPending && <p>先にタイマーを止めて、学習時間を保存しよう。</p>}
+    {task.pendingSync && <p role="status">学習記録の同期が完了すると工程を記録できます。</p>}
     {guided && deferred && <p>残ったところは次の学習プランに入ります。</p>}
     {guided && splitPhase && !splitExercise && <p>範囲がまだ残っていたら、時間を保存して今日はここまでにしよう。</p>}
     {showNumbers && <p>解き直す問題 {state.questions.join('、')}</p>}

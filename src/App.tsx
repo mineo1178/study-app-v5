@@ -2,6 +2,9 @@ import { recordTutorAction, tutorWorkflow, type TutorPlan } from "./planning/tut
 import { TutorInstructions, type TutorSave } from "./components/TutorInstructions";
 import { TodayStudyPlan } from "./components/TodayStudyPlan";
 import { projectTutorDates } from "./planning/tutor-dates";
+import { tutorGantt } from "./planning/tutor-gantt";
+import { DEFAULT_CALENDAR } from "./planning/events";
+import { usePlanningCalculation } from "./planning/use-planning-calculation";
 import { planOf } from "./planning/model";
 import { saveTaskPlan } from "./planning/repository";
 import { useLearningSchedule } from "./planning/use-learning-schedule";
@@ -111,6 +114,8 @@ import {
   getPausedTaskUpdates,
   getSessionReviewFlags,
   mergeSyncedTasks,
+  mergeSyncedTask,
+  savedLearningTask,
   subscribeTimerVisibility,
   type SessionReviewFlag,
   getSubjectTaskStats,
@@ -193,7 +198,7 @@ if (hasFirebaseConfig) {
 // ==========================================
 
 const FAMILY_ID = "oomine-study-2026";
-const APP_VERSION = "v1.89.49";
+const APP_VERSION = "v1.89.50";
 const UNSCHEDULED_TUTOR_GUIDE: TutorPlan = { scope: null, steps: [] };
 
 // Firestore Path 固定（変更禁止）
@@ -3340,13 +3345,24 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   const [selectedUnit, setSelectedUnit] = useState<string | null>(null);
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
   const [recommendedTaskId, setRecommendedTaskId] = useState<string | null>(null);
-  const tutorDates = useMemo(() => projectTutorDates(tasks, learningSchedule.plan, studyDay, learningSchedule.confirmedCapacities),
-    [tasks, learningSchedule.plan, studyDay, learningSchedule.confirmedCapacities]);
+  const [savedTasks, setSavedTasks] = useState<{ readFrom: typeof db; byId: Map<string, Task> } | null>(null);
+  const planningTasks = useMemo(() => tasks.map(task => isSampleMode ? task : savedLearningTask(task,
+    savedTasks?.readFrom === db ? savedTasks?.byId.get(task.id) : undefined)), [tasks, isSampleMode, savedTasks, db]);
+  const progressUnconfirmed = !isSampleMode && (!deviceOnline || syncState === "offline" || savedTasks?.readFrom !== db || tasks.some(task => task.pendingSync));
+  const calendar = learningSchedule.plan?.calendar ?? DEFAULT_CALENDAR;
+  const tutorDates = useMemo(() => projectTutorDates(planningTasks, learningSchedule.plan, studyDay, learningSchedule.confirmedCapacities, calendar),
+    [planningTasks, learningSchedule.plan, studyDay, learningSchedule.confirmedCapacities, calendar]);
+  const planningCalculation = usePlanningCalculation(user ? db : null, FAMILY_ID, user?.uid ?? "sample", studyDay,
+    isSampleMode ? sampleCalculationAttempts : null, planningActive);
+  const timeline = useMemo(() => tutorGantt(planningTasks, learningSchedule.plan, studyDay, tutorDates, calendar,
+    learningSchedule.confirmedCapacities, planningCalculation.attempts), [planningTasks, learningSchedule.plan, studyDay,
+    tutorDates, calendar, learningSchedule.confirmedCapacities, planningCalculation.attempts]);
   const detailTask = tasks.find(task => task.id === detailTaskId);
+  const detailStudyTask = planningTasks.find(task => task.id === detailTaskId);
   const savedDetailTutor = learningSchedule.plan?.items.find(item => item.taskId === detailTaskId)?.tutor;
   const detailTutor = savedDetailTutor?.wbs?.calculation ? undefined : savedDetailTutor ??
-    (detailTask && recommendedTaskId === detailTaskId ? UNSCHEDULED_TUTOR_GUIDE : undefined);
-  const detailTutorPhase = detailTask && detailTutor && detailTask.status !== "completed" ? tutorWorkflow(detailTask).phases[0] : undefined;
+    (detailTask && (recommendedTaskId === detailTaskId || detailStudyTask?.planning?.tutorProgress) ? UNSCHEDULED_TUTOR_GUIDE : undefined);
+  const detailTutorPhase = detailStudyTask && detailTutor && detailStudyTask.status !== "completed" ? tutorWorkflow(detailStudyTask).phases[0] : undefined;
   const detailMaterials = useMaterialBindings(db,FAMILY_ID,user?.uid??'sample',isSampleMode,planningActive,tasks.filter(t=>t.id===detailTaskId));
 
   const [confirmModalData, setConfirmModalData] = useState<{
@@ -3454,30 +3470,31 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
       }
 
       if (!isSilent) setSyncState("syncing");
+      const previousSnapshot = serverTasks.current;
 
       try {
         recordDiagnostic({ type: "READ_START", source: "study" });
         const taskSnap = await getDocsFromServer(query(getTasksCol(dbInstance)));
-        serverTasks.current = new Map(taskSnap.docs.map(d=>[d.id,d.data()]));
-        setDeletedTasks(taskSnap.docs.filter(d=>d.data()._deletion?.uid===session!.user.uid).map(d=>({id:d.id,label:d.data().unit+' / '+d.data().materialName,operationId:d.data()._deletion.operationId})));
         const testSnap = await getDocs(query(getTestsCol(dbInstance)));
         if (!session?.active()) return;
         log({ type: "READ_SUCCESS", source: "study", code: "READ_ALLOWED" });
 
         const fetchedTasks = taskSnap.docs.filter(d=>!isDeletedTask(d.data())).map((doc) => {
           const data = doc.data();
-          return { ...normalizeTask({ id: doc.id, ...data } as Task), pendingSync: false };
+          return { ...normalizeTask({ ...data, id: doc.id } as Task), pendingSync: false };
         });
         const fetchedTests = testSnap.docs.map((doc) => {
           const data = doc.data();
           return { id: doc.id, ...data } as TestResult;
         });
 
-        setTasks((prev) => {
-          const mergedTasks = mergeTasksFromCloud(prev.filter(t=>!serverTasks.current.get(t.id)?._deletion), fetchedTasks);
-          setCache(CACHE_KEY_TASKS, mergedTasks);
-          return mergedTasks;
-        });
+        if (!taskSnap.metadata.hasPendingWrites && serverTasks.current === previousSnapshot) {
+          const records = new Map(taskSnap.docs.map(d=>[d.id,d.data()]));
+          serverTasks.current = records;
+          setDeletedTasks(taskSnap.docs.filter(d=>d.data()._deletion?.uid===session.user.uid).map(d=>({id:d.id,label:d.data().unit+' / '+d.data().materialName,operationId:d.data()._deletion.operationId})));
+          setSavedTasks({ readFrom: dbInstance, byId: new Map(fetchedTasks.map(task => [task.id, task])) });
+          setTasks(prev => mergeTasksFromCloud(prev.filter(t=>!records.get(t.id)?._deletion), fetchedTasks));
+        }
         setTests(fetchedTests);
 
         setCache(CACHE_KEY_TESTS, fetchedTests);
@@ -3503,7 +3520,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
         setSyncState("offline");
         const ctTasks = getCache(CACHE_KEY_TASKS);
         const ctTests = getCache(CACHE_KEY_TESTS);
-        if (ctTasks) {
+        if (ctTasks && serverTasks.current === previousSnapshot) {
           setTasks(ctTasks.map(normalizeTask));
           if (DEVICE_TEST_ENABLED) setDeviceRestoreState("cache fallback");
         }
@@ -3558,7 +3575,9 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
       const cloudTasks = snapshot.docs.filter(d=>!isDeletedTask(d.data())).map((item) => ({
         ...normalizeTask({ ...item.data(), id: item.id } as Task), pendingSync: false,
       }));
-      setTasks((current) => mergeTasksFromCloud(current.filter(t=>!serverTasks.current.get(t.id)?._deletion), cloudTasks));
+      const records = serverTasks.current;
+      setSavedTasks({ readFrom: dbInstance, byId: new Map(cloudTasks.map(task => [task.id, task])) });
+      setTasks((current) => mergeTasksFromCloud(current.filter(t=>!records.get(t.id)?._deletion), cloudTasks));
     }, (error) => {
       if (!active || !session?.active()) return;
       setEncoreStudySource({ status: "error", tasks: [] });
@@ -3660,7 +3679,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
           setTasks((current) => current.filter((task) => result.status !== "missing" || task.id !== operation.taskId || pendingIds.has(task.id)).map((task) => {
             if (pendingIds.has(task.id)) return task;
             const saved = result.tasks.find((item) => item.id === task.id);
-            return saved ? { ...normalizeTask(saved as Task), pendingSync: false } : task;
+            return saved ? mergeSyncedTask({...task,pendingSync:false},{ ...normalizeTask(saved as Task), pendingSync: false }) : task;
           }));
         },
         (operation) => {
@@ -3977,6 +3996,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   const saveTutor: TutorSave = async (task, action) => {
     const latest = tasksRef.current.find(item => item.id === task.id);
     if (!planningActive() || !latest || latest.status === "completed") throw Error("課題を開き直してください。");
+    if (latest.pendingSync && !isSampleMode) throw Error("学習記録の同期が完了してから、工程を記録してください。");
     if (latest.isRunning || latest.currentDuration > 0) throw Error("タイマーの学習記録を先に保存してください。");
     const at = Date.now();
     const next = recordTutorAction(latest, planOf(latest), action, at);
@@ -4678,9 +4698,9 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
         {taskSafetyError&&<p role="alert" className="p-3 text-red-700 bg-red-50">{taskSafetyError}</p>}
         {activeTab==='schedule'&&!isSampleMode&&<DeletedTasks tasks={deletedTasks} onRestore={restoreDeletedTask}/>}
         <StudyReview records={pendingReviews} onConfirm={confirmStudyTime} />
-        {scheduleOpened && <section hidden={activeTab !== "schedule"} aria-label="スケジュール画面" className="min-w-0"><StudyGantt key={`${user?.uid ?? "sample"}-${isSampleMode}`} visible={activeTab==="schedule"} tasks={tasks} db={session?.database ?? null} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} schedule={learningSchedule} tutorDates={tutorDates} onTutorSave={saveTutor} calculationAttempts={sampleCalculationAttempts} onTaskList={()=>setActiveTab("daily")} active={planningActive} onLocal={(id, updates) => { const latest = tasksRef.current.find(t => t.id === id); if (latest && (latest.planning?.revision ?? 0) <= updates.planning.revision) updateLocalTask(id, updates); }} onActual={(id, rangeId, actual) => { const latest = tasksRef.current.find(t => t.id === id); if (latest) updateLocalTask(id, { scheduleActuals: { ...latest.scheduleActuals, [rangeId]: actual } }); }} onOpen={(id, guided)=>{setActiveTab("daily");setRecommendedTaskId(guided ? id : null);setDetailTaskId(id);}} onCreated={task => setTasks(current => current.some(t => t.id === task.id) ? current : [...current, task])} /></section>}
+        {scheduleOpened && <section hidden={activeTab !== "schedule"} aria-label="スケジュール画面" className="min-w-0"><StudyGantt key={`${user?.uid ?? "sample"}-${isSampleMode}`} studyDay={studyDay} timeline={timeline} unconfirmed={progressUnconfirmed} calculationReadError={planningCalculation.error} tasks={planningTasks} db={session?.database ?? null} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} schedule={learningSchedule} tutorDates={tutorDates} onTutorSave={saveTutor} calculationAttempts={sampleCalculationAttempts} onTaskList={()=>setActiveTab("daily")} active={planningActive} onLocal={(id, updates) => { const latest = tasksRef.current.find(t => t.id === id); if (latest && (latest.planning?.revision ?? 0) <= updates.planning.revision) updateLocalTask(id, updates); }} onActual={(id, rangeId, actual) => { const latest = tasksRef.current.find(t => t.id === id); if (latest) updateLocalTask(id, { scheduleActuals: { ...latest.scheduleActuals, [rangeId]: actual } }); }} onOpen={(id, guided)=>{setActiveTab("daily");setRecommendedTaskId(guided ? id : null);setDetailTaskId(id);}} onCreated={task => setTasks(current => current.some(t => t.id === task.id) ? current : [...current, task])} /></section>}
           <section hidden={activeTab !== "daily"} aria-label="学習トップ" className="min-w-0">
-          <TodayStudyPlan tasks={tasks} plan={learningSchedule.plan} tutorDates={tutorDates} today={studyDay}
+          <TodayStudyPlan tasks={planningTasks} plan={learningSchedule.plan} tutorDates={tutorDates} timeline={timeline} unconfirmed={progressUnconfirmed} today={studyDay}
             capacity={learningSchedule.confirmedCapacities?.[studyDay] ?? (learningSchedule.plan?.confirmedCapacityDays?.includes(studyDay) ? learningSchedule.plan.capacities[studyDay] : undefined)}
             capacityLoading={deviceOnline && !learningSchedule.error && !learningSchedule.capacityError && learningSchedule.confirmedCapacities === null}
             loading={deviceOnline && learningSchedule.loading} error={learningSchedule.error}
@@ -4862,8 +4882,8 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
           task={detailTask}
           tutorExercise={detailTutorPhase === "exercise"}
           tutorPhasePending={!!detailTutorPhase}
-          tutorInstructions={detailTutor && <TutorInstructions key={detailTaskId} task={detailTask} plan={detailTutor}
-            today={studyDay} day={studyDay} provisionalSteps={tutorDates.plus30.byTask.get(detailTaskId)?.steps} guided onSave={saveTutor} onContinue={closeTaskDetail} />}
+          tutorInstructions={detailTutor && <TutorInstructions key={detailTaskId} task={detailStudyTask ?? detailTask} plan={detailTutor}
+            today={studyDay} day={studyDay} provisionalSteps={timeline.byTask.get(detailTaskId)?.steps} guided onSave={saveTutor} onContinue={closeTaskDetail} />}
           onClose={closeTaskDetail}
           updateLocalTask={updateLocalTask}
           syncTaskToCloud={syncTaskToCloud}

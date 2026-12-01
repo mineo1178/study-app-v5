@@ -93,3 +93,12 @@ it('keeps the whole group as the completion denominator while hiding completed t
  }
  expect(rows.some(row=>row.kind==='material')).toBe(true);
 });
+
+it('keeps saved daily redo attempts distinct from first attempts and suppresses the carried copy',()=>{
+ const calc=task('calc',{category:'計算'}),at=Date.parse(today+'T08:00:00+09:00');
+ const redo:CalculationAttempt={id:'redo',taskId:calc.id,dateKey:today,score:7,maxScore:7,elapsedSeconds:60,
+  startedAt:at,finishedAt:at+60000,createdAt:at,attemptNo:2,attemptType:'redo'};
+ const result=project([calc],[item(calc,'2026-11-29',today,[hint('exercise','2026-11-29'),hint('correction','2026-11-29')],true)],{},[redo]);
+ expect(result.calculationActuals.get(calc.id)).toEqual([{date:today,phase:'correction',seconds:60,score:7}]);
+ expect(result.byTask.get(calc.id)?.steps).toEqual([]);
+});

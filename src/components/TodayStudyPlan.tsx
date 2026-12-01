@@ -2,8 +2,9 @@ import { useMemo } from 'react';
 import type { PlanningTask } from '../planning/model';
 import type { LearningSchedule } from '../planning/schedule';
 import type { TutorDateProjection } from '../planning/tutor-dates';
+import type { TutorGantt } from '../planning/tutor-gantt';
 import { nextSavedStudy, todayStudyChoices, todayTutorFocus } from '../planning/study-pacemaker';
-import { confirmedStudyTests, DEFAULT_CALENDAR, roundStudyStart } from '../planning/events';
+import { DEFAULT_CALENDAR } from '../planning/events';
 import { tutorPhaseNames, type TutorPhase } from '../planning/tutor-workflow';
 import { SUBJECTS } from '../review/model';
 import './ChildStudy.css';
@@ -39,28 +40,28 @@ function StudyCard({ task, phase, scopes, minutes, missedDay, retry, paused, not
   </li>;
 }
 
-export function TodayStudyPlan({ tasks, plan, tutorDates, today, capacity, capacityLoading, loading, error, onOpen, onSchedule }: {
+export function TodayStudyPlan({ tasks, plan, tutorDates, timeline, today, capacity, capacityLoading, loading, error, unconfirmed, onOpen, onSchedule }: {
   tasks: PlanningTask[];
   plan: LearningSchedule | null;
   tutorDates: TutorDateProjection;
+  timeline: TutorGantt;
   today: string;
   capacity?: number;
   capacityLoading: boolean;
   loading: boolean;
   error: string;
+  unconfirmed?: boolean;
   onOpen: (id: string, guided?: boolean) => void;
   onSchedule: () => void;
 }) {
   const { due, manual, carryover, recommendations, next, reviewTomorrow, deferred, recoveryWaiting } = useMemo(() =>
-    todayStudyChoices(tasks, plan, today), [tasks, plan, today]);
+    todayStudyChoices(tasks, plan, today, timeline), [tasks, plan, today, timeline]);
   const calendar = plan?.calendar ?? DEFAULT_CALENDAR;
-  const calculation = confirmedStudyTests(calendar).some(event => event.day === today) ? undefined : plan?.items.flatMap(item => {
-    const task = tasks.find(task => task.id === item.taskId);
-    const start = task ? roundStudyStart(task.unit, calendar) : null;
-    const hints = item.tutor?.wbs?.calculation && task?.status !== 'completed' && (!start || today >= start)
-      ? item.tutor.wbs.hints.filter(hint => hint.day === today) : [];
-    return task && hints.length ? [{ task, hints }] : [];
-  }).sort((a, b) => Number(b.hints.some(hint => hint.phase === 'exercise')) - Number(a.hints.some(hint => hint.phase === 'exercise')))[0];
+  const projected = [...timeline.byTask.values()].flatMap(row=>row.steps);
+  const calculation = [...timeline.byTask.values()].flatMap(row=>{
+    const hints=row.calculation?row.steps.filter(step=>step.day===today&&step.kind!=='recovery'):[];
+    return hints.length?[{task:row.task,hints}]:[];
+  }).sort((a,b)=>Number(b.hints.some(step=>step.phase==='exercise'))-Number(a.hints.some(step=>step.phase==='exercise')))[0];
   const orderedDue = [...due].sort((a, b) => (a.tutor.wbs?.priority ?? 'P2').localeCompare(b.tutor.wbs?.priority ?? 'P2') ||
     (a.deadline ?? '9999').localeCompare(b.deadline ?? '9999') ||
     (a.tutor.wbs?.targetDay ?? '9999').localeCompare(b.tutor.wbs?.targetDay ?? '9999'));
@@ -70,8 +71,7 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, today, capacity, capac
     const pendingCorrection = (step: { conditional: boolean }) => step.conditional && entry.state.count === null;
     const planned = todaySteps.filter(step => !pendingCorrection(step));
     return { ...entry, conditionalOnly: planned.length === 0, reserve: todaySteps.some(pendingCorrection),
-      minutes: planned.reduce((sum, step) => sum + step.minutes, 0),
-      remaining: entry.tutor.remaining?.some(step => entry.state.phases.includes(step.phase) && !pendingCorrection(step)) };
+      minutes: planned.reduce((sum, step) => sum + step.minutes, 0) };
   });
   const optionalExercise = (entry: typeof entries[number]) => entry.tutor.wbs?.priority === 'P3' && entry.state.phases[0] === 'exercise';
   const required = entries.filter(entry => !entry.conditionalOnly && !optionalExercise(entry));
@@ -89,22 +89,23 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, today, capacity, capac
   const fallbackReady = !capacityLoading && (!loading || tasks.length > 0);
   const occupied = new Set([...due, ...manual, ...carryover].map(entry => entry.task.id));
   const { required: focus, optional: optionalDrafts } = fallbackReady && !paused
-    ? todayTutorFocus(tutorDates, calendar, today, occupied, required.length + manual.length + Number(!!calculation), calculationMinutes)
+    ? todayTutorFocus(tutorDates, calendar, today, occupied, required.length + manual.length + Number(!!calculation), calculationMinutes,timeline.byTask)
     : { required: [], optional: [] };
   for (const { task } of [...focus, ...optionalDrafts]) occupied.add(task.id);
-  const draftDay = tutorDates.plus30.byDate.get(today);
   const draftCorrections = new Map<string, number>();
-  for (const step of draftDay?.steps ?? []) {
-    if (step.conditional && step.kind !== 'recovery' && !occupied.has(step.taskId)) {
+  for (const step of projected) {
+    if (step.day===today && step.phase==='correction' && step.source!=='calculation' && step.conditional &&
+        step.kind !== 'recovery' && !occupied.has(step.taskId)) {
       draftCorrections.set(step.taskId, (draftCorrections.get(step.taskId) ?? 0) + step.minutes);
     }
   }
-  const nextDraft = tutorDates.plus30.steps.find(step => step.day > today && step.kind !== 'recovery' && !occupied.has(step.taskId));
+  const nextDraft = projected.filter(step=>step.day>today&&step.kind!=='recovery'&&!step.conditional&&!occupied.has(step.taskId))
+    .sort((a,b)=>a.day.localeCompare(b.day))[0];
   const hasToday = due.length > 0 || manual.length > 0 || !!calculation || focus.length > 0 || optionalDrafts.length > 0;
   const showCarryover = fallbackReady && carryover.length > 0;
   const unscheduled = capacity === undefined && !optionalDrafts.length ? recommendations.filter(({ task }) => {
     const row = tutorDates.plus30.byTask.get(task.id);
-    return !occupied.has(task.id) && !row?.dated && !row?.steps.length && (!row?.parts[0] || row.parts[0].from <= today);
+    return !occupied.has(task.id) && !row?.dated && !timeline.byTask.get(task.id)?.steps.length && (!row?.parts[0] || row.parts[0].from <= today);
   }).slice(0, 2) : [];
   const showRecommendations = fallbackReady && unscheduled.length > 0;
   const showPreview = !loading && (paused || !hasToday && !showCarryover && !showRecommendations);
@@ -132,9 +133,9 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, today, capacity, capac
       notes={notes} paused={paused} onOpen={() => onOpen(task.id)} />;
   };
 
-  const draftCard = ({ task, phase, minutes, instruction }: typeof focus[number]) =>
+  const draftCard = ({ task, phase, minutes, instruction, needsTime }: typeof focus[number]&{needsTime?:boolean}) =>
     <StudyCard key={task.id} task={task} phase={phase} minutes={minutes}
-      notes={instruction ? [instruction] : undefined} onOpen={() => onOpen(task.id, true)} />;
+      notes={[instruction,needsTime?'追加の時間が必要です。':undefined].filter((note):note is string=>!!note)} onOpen={() => onOpen(task.id, true)} />;
 
   return <section className="child-study today-study-plan" aria-label="今日の学習プラン">
     <header className="child-heading">
@@ -142,6 +143,7 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, today, capacity, capac
       <button type="button" className="child-secondary" onClick={onSchedule}>これからの予定</button>
     </header>
     {error && <p role="status">保存されている学習内容を表示しています。</p>}
+    {unconfirmed && <p role="status">同期を確認中です。ここには確認済みの学習記録を反映しています。</p>}
     {paused && <p className="child-finished">今日はお休みです。</p>}
     {!paused && !hasToday && !fallbackReady && <p role="status">今日の予定を確認しています…</p>}
     {(required.length > 0 || manual.length > 0 || !paused && (calculation || focus.length > 0)) && <section aria-label="今日の予定" className="today-study-group">

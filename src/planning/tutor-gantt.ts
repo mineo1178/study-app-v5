@@ -6,7 +6,6 @@ import {boundProposals,displayItem} from './gantt-display';
 import {addDays,validDay,type PlanningTask} from './model';
 import type {LearningSchedule} from './schedule';
 import {tutorAgenda} from './study-pacemaker';
-import {calculationEvidence} from './target-time';
 import type {DraftStep,TutorDateProjection} from './tutor-dates';
 import type {TutorPhase,TutorStep,TutorWbs} from './tutor-workflow';
 
@@ -33,10 +32,10 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
  };
  const agenda=new Map(tutorAgenda(tasks,plan,today,calendar).map(entry=>[entry.task.id,entry]));
  const calculationActuals=new Map<string,CalculationActual[]>();
- for(const row of calculationEvidence(attempts)){
-  if(!row.taskId||row.operationCheck||row.practice)continue;
+ for(const row of attempts){
+  if(!row.taskId||row.operationCheck)continue;
   const list=calculationActuals.get(row.taskId)??[];
-  list.push({date:getJstDay(row.startedAt),phase:row.attemptType==='redo'?'correction':'exercise',
+  list.push({date:getJstDay(row.startedAt),phase:row.attemptType==='redo'||row.attemptNo>1?'correction':'exercise',
    seconds:row.elapsedSeconds,score:row.score});
   calculationActuals.set(row.taskId,list);
  }
@@ -57,11 +56,12 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
     if(actual.some(entry=>entry.date===hint.day&&(entry.phase===hint.phase||entry.score===7)))continue;
     const laterGroup=lastDay&&previousGroup!==hint.day?addDays(lastDay,1):lastDay;
     const day=ordinaryDay(sortDays([today,hint.day,laterGroup]).at(-1)!);
+    previousGroup=hint.day;
+    lastDay=day;
+    if(actual.some(entry=>entry.date===day&&(entry.phase===hint.phase||entry.score===7)))continue;
     steps.push({taskId:task.id,day,phase:hint.phase,minutes:hint.minutes,estimated:true,
      conditional:hint.phase==='correction'&&!actual.some(entry=>entry.date===day&&entry.phase==='exercise'),
      kind:deadline&&day>deadline?'recovery':'wbs',additionalMinutes:0,wbsDay:hint.day,instruction:hint.instruction,source:'calculation'});
-    previousGroup=hint.day;
-    lastDay=day;
    }
   }else if(wbs){
    let lastDay=today;
@@ -104,6 +104,8 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
  }));
  return {byTask,agenda,calculationActuals};
 }
+
+export type TutorGantt=ReturnType<typeof tutorGantt>;
 
 export function ganttPlanSummary(rows:Iterable<GanttPlanRow>){
  return [...rows].reduce((total,row)=>({

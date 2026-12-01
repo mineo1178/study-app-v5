@@ -1,3 +1,5 @@
+import type {PlanningTask} from './planning/model';
+
 export type StudyStatus = "not_started" | "in_progress" | "completed";
 
 export type SessionReviewFlag =
@@ -50,18 +52,34 @@ export const getElapsedSeconds = (
   return task.currentDuration + Math.max(0, Math.floor((now - task.sessionStartTime) / 1000));
 };
 
-// 未送信の操作だけを保護し、同期済みの表示状態はクラウドの操作に従う。
-export const mergeSyncedTasks = <T extends { id: string; pendingSync?: boolean }>(localTasks: T[], cloudTasks: T[]): T[] => {
+type SyncTask={id:string;pendingSync?:boolean} & Pick<Partial<PlanningTask>,'planning'|'scheduleActuals'>;
+
+export function mergeSyncedTask<T extends SyncTask>(local:T|undefined,cloud:T):T {
+  if(!local)return cloud;
+  const display=local.pendingSync?local:cloud;
+  const planning=(local.planning?.revision??0)>(cloud.planning?.revision??0)?local.planning:cloud.planning;
+  const newerActuals=Object.entries(local.scheduleActuals??{}).filter(([id,actual])=>
+    actual.recordedAt>(cloud.scheduleActuals?.[id]?.recordedAt??-1));
+  const actuals=newerActuals.length?{...cloud.scheduleActuals,...Object.fromEntries(newerActuals)}:cloud.scheduleActuals;
+  if(display.planning===planning&&display.scheduleActuals===actuals)return display;
+  return {...display,planning,scheduleActuals:actuals};
+}
+
+// 保留中のタイマーと、確定済みの工程・範囲記録は独立して同期する。
+export const mergeSyncedTasks = <T extends SyncTask>(localTasks: T[], cloudTasks: T[]): T[] => {
   const localById = new Map(localTasks.map((task) => [task.id, task]));
   const cloudIds = new Set(cloudTasks.map((task) => task.id));
   return [
-    ...cloudTasks.map((cloud) => {
-      const local = localById.get(cloud.id);
-      return local?.pendingSync ? local : cloud;
-    }),
+    ...cloudTasks.map(cloud=>mergeSyncedTask(localById.get(cloud.id),cloud)),
     ...localTasks.filter((task) => !cloudIds.has(task.id) && task.pendingSync),
   ];
 };
+
+export function savedLearningTask<T extends PlanningTask&SyncTask>(task:T,server:T|undefined):T {
+  if(!task.pendingSync)return task;
+  return {...task,history:server?.history??[],status:server?.status??
+    (task.status==='completed'?'in_progress':task.status)};
+}
 
 export const subscribeTimerVisibility = (
   target: EventTarget & { readonly hidden: boolean },

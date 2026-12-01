@@ -3,6 +3,7 @@ import {planOf,validateWbs,type WbsEdit,type PlanningTask,type TaskPlan} from '.
 import {displayItem,measuredProgress,endDisplay} from './gantt-display';
 import {taskSuggestion} from './schedule-proposals';
 import type {LearningSchedule} from './schedule';
+import {tutorPhaseNames,tutorWorkflow} from './tutor-workflow';
 
 export type {WbsEdit} from './model';
 export function editWbs(task:PlanningTask,values:Pick<WbsEdit,'startDay'|'endDay'|'progress'>,uid:string,now:number):TaskPlan{
@@ -15,16 +16,16 @@ export function wbsDates(task:PlanningTask,plan:LearningSchedule|null){
 }
 export function wbsProgress(task:PlanningTask,plan:LearningSchedule|null){
  if(task.status==='completed')return {value:100,source:'実績'};
- const manual=planOf(task).wbs?.progress;
- if(manual!==null&&manual!==undefined)return {value:manual,source:'手動'};
- const actual=measuredProgress(task,displayItem(task,plan));
+ const item=displayItem(task,plan),actual=measuredProgress(task,item);
+ const guided=!!task.planning?.tutorProgress||!!item.tutor&&!item.tutor.wbs?.calculation;
+ const next=guided?tutorWorkflow(task).phases[0]:null;
  if(actual!==null)return {value:actual,source:'実績'};
- return task.status==='not_started'?{value:0,source:'初期'}:{value:null,source:'実績'};
+ return {value:null,source:next==='exercise'&&task.status==='in_progress'?'演習中':next?tutorPhaseNames[next]+'待ち':guided?'工程完了':'進捗未測定'};
 }
 export function wbsSummary(tasks:PlanningTask[],plan:LearningSchedule|null){
  const values=tasks.map(task=>({...wbsProgress(task,plan),weight:questionWeight(task)?.work??displayItem(task,plan).ranges.reduce((n,r)=>n+r.minutes,0),unitKey:questionWeight(task)?.unitKey??'legacy'})),total=values.reduce((n,r)=>n+r.weight,0);
  const progress=new Set(values.map(v=>v.unitKey)).size===1&&values.length&&Number.isFinite(total)&&values.every(v=>v.value!==null&&Number.isFinite(v.value)&&Number.isFinite(v.weight)&&v.weight>0)?values.reduce((n,v)=>n+v.value!*v.weight,0)/total:null;
  const dates=tasks.map(t=>wbsDates(t,plan)),allStart=dates.length&&dates.every(d=>d.start&&d.startSource!=='提案'),allEnd=dates.length&&dates.every(d=>d.end&&d.endSource!=='提案');
- return{progress,source:new Set(values.map(v=>v.source)).size>1?'手動・実績混在':values[0]?.source??'実績',start:allStart?dates.map(d=>d.start!).sort()[0]:null,end:allEnd?dates.map(d=>d.end!).sort().at(-1)!:null};
+ return{progress,source:progress===null?'進捗未測定':'実績',start:allStart?dates.map(d=>d.start!).sort()[0]:null,end:allEnd?dates.map(d=>d.end!).sort().at(-1)!:null};
 }
 export function scheduleDelay(task:PlanningTask,plan:LearningSchedule|null,today:string){const d=wbsDates(task,plan);return task.status!=='completed'&&d.end&&d.endSource!=='提案'&&d.end<today?Math.round((Date.parse(today)-Date.parse(d.end))/86400000):0;}
