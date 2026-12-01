@@ -20,7 +20,8 @@ export function taskStudyCycle(task:PlanningTask,item:ScheduleItem|undefined,cal
  const adoptedRecovery=cycles.length===1&&item?.tutor?.recoveryDeadline===cycles[0].end;
  const conflictingWbs=(cycle:StudyCycle)=>!adoptedRecovery&&!!wbs&&[wbs.startDay,wbs.targetDay,...wbs.hints.map(step=>step.day)]
   .some(day=>day>cycle.end||!!cycle.start&&day<cycle.start);
- const exact=cycles.filter(cycle=>deadline.some(day=>inCycle(cycle,day))||adoptedRecovery&&cycle.end===item?.tutor?.recoveryDeadline);
+ const exact=cycles.filter(cycle=>deadline.some(day=>inCycle(cycle,day)||
+  !!cycle.test&&day>cycle.end&&day<=cycle.test.day)||adoptedRecovery&&cycle.end===item?.tutor?.recoveryDeadline);
  const adopted=cycles.filter(cycle=>booked.some(day=>inCycle(cycle,day)));
  const direct=exact.length?exact:adopted;
  if(direct.length===1)return {cycle:direct[0],verified:true,conflict:conflictingWbs(direct[0])||

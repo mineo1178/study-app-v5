@@ -34,7 +34,7 @@ it('reconciles exact task identities, strips identifiers from directions and ski
 
 it('keeps the split exercises and the task-level grading order in the published plan', () => {
   const { plans } = reconcileWbs(raw, tasks, observedAt);
-  const input = { current: null, previous: null, autoRevision: 0, binding: 'a'.repeat(64), today, observedAt, tasks, wbs: plans,
+  const input = { current: null, previous: null, autoRevision: 0, binding: 'a'.repeat(64), today, observedAt, tasks, wbs: plans, calendar,
     confirmedCapacities: { [today]: 12, '2026-11-30': 0, '2026-12-01': 23, '2026-12-02': 8, '2026-12-03': 8 } };
   const evaluation = tutorInput(input, [task.unit]);
   const { candidate } = validateTutorPlan(input, evaluation, evaluation.placements, 'tutor-review', 1, observedAt)!;
@@ -53,7 +53,7 @@ const placement = { ...karite, eventId: 'placement', kind: 'placement' as const,
 const calendar: EventCalendar = { ...DEFAULT_CALENDAR, events: [karite, transition, placement], deadlines: [] };
 const lateWbs = () => reconcileWbs(raw, tasks, observedAt).plans;
 
-it('advances provisional WBS dates, respects the Thursday limit, and blocks the next round until Friday', () => {
+it('holds a WBS from an unconfirmed period and starts the next round on Friday', () => {
   const wbs = lateWbs(), hints = wbs.get(task.id)!;
   hints.startDay = addDays(hints.startDay, 7);
   hints.targetDay = addDays(hints.targetDay, 7);
@@ -64,13 +64,8 @@ it('advances provisional WBS dates, respects the Thursday limit, and blocks the 
   const before = structuredClone(input.tasks);
   const result = tutorInput(input, [task.unit, next.task.unit]);
   const { candidate } = validateTutorPlan(input, result, result.placements, 'cycle', 1, observedAt)!;
-  expect(result.diagnostics.find(row => row.taskId === task.id)).toMatchObject({ deadline: '2026-12-03', remaining: [] });
-  const steps = candidate.items.find(item => item.taskId === task.id)!.tutor!.steps;
-  expect([...new Set(steps.map(s => s.phase))]).toEqual(['exercise', 'grading', 'correction', 'check']);
-  const exercises = steps.filter(step => step.phase === 'exercise');
-  expect(exercises.length).toBeGreaterThanOrEqual(2);
-  expect(exercises.reduce((sum, step) => sum + step.minutes, 0)).toBe(27);
-  expect(steps.every(s => s.day <= '2026-12-03' && s.day > today)).toBe(true);
+  expect(result.diagnostics.find(row => row.taskId === task.id)?.reason).toBe('protected');
+  expect(candidate.items.some(item => item.taskId === task.id)).toBe(false);
   expect(candidate.items.find(item => item.taskId === 'next-round')?.tutor?.steps[0].day).toBe('2026-12-04');
   expect(taskDeadline(next.task, candidate, calendar)).toMatchObject({
     day: '2026-12-10', source: expect.stringContaining('相違を要確認'),
@@ -132,7 +127,7 @@ it('reserves the next study week before registration and deduplicates an unchang
 
 it('protects the new round after registration, skips test day, and holds a stale recovery candidate', () => {
   const day = '2026-12-04', previousDay = '2026-12-03';
-  const next = { ...tasks[0], task: { ...task, id: 'next-round', unit: '第15回' } };
+  const next = { ...tasks[0], task: { ...task, id: 'next-round', unit: '第15回', planning:{...emptyPlan(),deadline:'2026-12-10'} } };
   const input = { current: null, previous: null, autoRevision: 0, binding: 'a'.repeat(64), today: day,
     observedAt: Date.parse(day + 'T09:00:00+09:00'), tasks: [...tasks, next], calendar, wbs: lateWbs(),
     confirmedCapacities: { [day]: 20, '2026-12-05': 60, '2026-12-06': 30 } };
@@ -168,7 +163,7 @@ it('protects the new round after registration, skips test day, and holds a stale
 it('uses the WBS day even with earlier free capacity and rejects a CLI reply that advances it',()=>{
  const {plans}=reconcileWbs(raw,tasks,observedAt);
  const input={current:null,previous:null,autoRevision:0,binding:'a'.repeat(64),today,observedAt,
-  tasks,wbs:plans,confirmedCapacities:{[today]:60,'2026-11-30':60,'2026-12-01':60,'2026-12-02':60,'2026-12-03':60}};
+  tasks,wbs:plans,calendar,confirmedCapacities:{[today]:60,'2026-11-30':60,'2026-12-01':60,'2026-12-02':60,'2026-12-03':60}};
  const evaluation=tutorInput(input,[task.unit]);
  expect(evaluation.placements[0].days).toEqual([today,'2026-12-01','2026-12-01','2026-12-02','2026-12-03']);
  expect(()=>validateTutorPlan(input,evaluation,[{task:0,days:[today,today,today,today,today]}],
@@ -181,7 +176,7 @@ it('uses the WBS day even with earlier free capacity and rejects a CLI reply tha
 
 it('keeps the WBS date for remaining phases after a new exercise record',()=>{
  const input={current:null,previous:null,autoRevision:0,binding:'a'.repeat(64),today,observedAt,
-  tasks,wbs:reconcileWbs(raw,tasks,observedAt).plans,
+  tasks,wbs:reconcileWbs(raw,tasks,observedAt).plans,calendar,
   confirmedCapacities:{[today]:60,'2026-11-30':60,'2026-12-01':60,'2026-12-02':60,'2026-12-03':60}};
  const before=tutorInput(input,[task.unit]);
  const published=validateTutorPlan(input,before,before.placements,'wbs-test',1,observedAt)!;
