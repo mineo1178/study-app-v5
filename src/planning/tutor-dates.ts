@@ -16,8 +16,9 @@ const horizon=42;
 const additionalExample=30;
 const latest=(...days:(string|null|undefined)[])=>days.filter((day):day is string=>!!day).sort(byDay).at(-1)!;
 type WorkPart=TutorEstimate&{from:string;until:string;newDay:boolean;beforeFixed?:string;wbsDay?:string;instruction?:string};
-type DraftKind='available'|'additional'|'recovery';
-export type DraftStep=TutorStep&{taskId:string;kind:DraftKind;additionalMinutes:number;wbsDay?:string;instruction?:string};
+type DraftKind='available'|'additional'|'recovery'|'wbs';
+export type DraftStep=TutorStep&{taskId:string;kind:DraftKind;additionalMinutes:number;wbsDay?:string;
+ instruction?:string;source?:'wbs'|'calculation'};
 type QueueItem={parts:WorkPart[];day:string};
 type DraftTask={
  task:PlanningTask; deadline:string|null; recovery:boolean; priority?:'P1'|'P2'|'P3'; targetDay?:string; fixed:TutorStep[];

@@ -39,9 +39,10 @@ export function GanttTaskPanel({materialBinding,audit,recovery,draftSteps,task,p
  if(draftSteps?.length)return <aside className="sheet-detail" aria-label="仮日程の課題詳細" tabIndex={-1} ref={panel} onKeyDown={event=>{if(event.key==='Escape')onClose();}}>
   <div className="sheet-detail-header"><div><small>{task.unit}・{focusDay}</small><h3>{title}</h3></div>
    <button type="button" aria-label="課題詳細を閉じる" onClick={onClose}>閉じる</button></div>
-  <p>家庭教師の仮日程{alert.deadline.day&&' ／ 完了期限 '+alert.deadline.day}</p>
-  <ul>{draftSteps.map((step,index)=><li key={index}>{tutorPhaseNames[step.phase]} 約{step.minutes}分
-   {step.conditional?'・採点結果次第':''}{step.kind==='recovery'?'・回復の別枠未承認':step.kind==='additional'?'・追加時間が必要':''}
+  <p>{draftSteps.some(step=>step.source==='calculation')?'毎日計算の反復予定':draftSteps.some(step=>step.source==='wbs')?'家庭教師WBSの工程案':'家庭教師の仮日程'}{alert.deadline.day&&' ／ 完了期限 '+alert.deadline.day}</p>
+  <ul>{draftSteps.map((step,index)=><li key={index}>{step.source==='calculation'&&step.phase==='exercise'?'毎日計算・初回':tutorPhaseNames[step.phase]} 約{step.minutes}分
+   {step.conditional?(step.phase==='review'?'・理解確認の結果次第':'・採点結果次第'):''}
+   {step.kind==='recovery'?'・回復の別枠未承認':step.kind==='additional'?'・追加時間が必要':''}
    {step.wbsDay&&step.wbsDay!==step.day&&<small> ／ WBS {step.wbsDay}から調整</small>}
    {step.instruction&&<p>{step.instruction}</p>}</li>)}</ul>
   <p>工程は実績に合わせて進めます。追加時間や回復の別枠は保護者に確認しましょう。</p>
