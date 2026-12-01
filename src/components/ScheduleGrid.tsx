@@ -4,7 +4,7 @@ import {taskDisplayTitle} from '../planning/material-display';
 import {adoptedDay,adoptedAudit,previewScheduleRanges} from '../planning/schedule-layers';
 import type {RecoverySchedule} from '../planning/recovery-schedule';
 import {learningAlerts} from '../planning/learning-alerts';
-import {tutorPhaseNames} from '../planning/tutor-workflow';
+import {tutorMinutesOn,tutorPhaseNames} from '../planning/tutor-workflow';
 import type {DraftStep,TutorDateProjection} from '../planning/tutor-dates';
 import {ganttPlanSummary,tutorGantt,type TutorGantt} from '../planning/tutor-gantt';
 import type {CalculationAttempt} from '../daily-calculation';
@@ -49,7 +49,7 @@ export function ScheduleGrid({recovery,tutorDates,tasks,plan,today,start,span,on
  const planCounts=ganttPlanSummary(timeline.values());
  const tutorStepsByTask=useMemo(()=>new Map([...agendaByTask].map(([id,entry])=>[id,entry.steps])),[agendaByTask]);
  const nextTutor=[...agendaByTask.values()].flatMap(({task,state,steps,deadline})=>steps.filter(step=>
-  step.phase===state.phases[0]&&!step.conditional&&step.day>=today&&(!deadline||step.day<=deadline)).map(step=>({task,step})))
+  step.phase===state.phases[0]&&!step.conditional&&step.day>=today&&(!deadline||step.day<=deadline)).map(step=>({task,step,minutes:tutorMinutesOn(steps,step.day,step.phase)})))
   .sort((a,b)=>a.step.day.localeCompare(b.step.day))[0];
  const week=monday(today),nextWeek=addDays(week,7),followingWeek=addDays(week,14);
  const forecast=[
@@ -178,7 +178,7 @@ export function ScheduleGrid({recovery,tutorDates,tasks,plan,today,start,span,on
  <section className="sheet-preview-summary" aria-label="次の学習">
   <button type="button" aria-pressed={incompleteOnly} onClick={()=>setIncompleteOnly(value=>!value)}>未完了のみ</button>
   {nextTutor&&<p>次の学習 <button className="sheet-next-preview" type="button"
-   onClick={()=>reveal(nextTutor.task.id,nextTutor.step.day)}>{short(nextTutor.step.day)} {nextTutor.task.unit}・{taskDisplayTitle(nextTutor.task)}・{tutorPhaseNames[nextTutor.step.phase]}（{nextTutor.step.estimated?'約':''}{nextTutor.step.minutes}分）</button></p>}
+   onClick={()=>reveal(nextTutor.task.id,nextTutor.step.day)}>{short(nextTutor.step.day)} {nextTutor.task.unit}・{taskDisplayTitle(nextTutor.task)}・{tutorPhaseNames[nextTutor.step.phase]}（{nextTutor.step.estimated?'約':''}{nextTutor.minutes}分）</button></p>}
  </section>
  <details className="sheet-draft-summary" aria-label="保護者向け 学習時間と家庭教師の仮日程">
   <summary>保護者向け 学習時間・追加枠の試算</summary>

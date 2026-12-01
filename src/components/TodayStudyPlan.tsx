@@ -5,7 +5,7 @@ import type { TutorDateProjection } from '../planning/tutor-dates';
 import type { TutorGantt } from '../planning/tutor-gantt';
 import { nextSavedStudy, todayStudyChoices, todayTutorFocus } from '../planning/study-pacemaker';
 import { DEFAULT_CALENDAR } from '../planning/events';
-import { tutorPhaseNames, type TutorPhase } from '../planning/tutor-workflow';
+import { tutorMinutesOn, tutorPhaseNames, type TutorPhase } from '../planning/tutor-workflow';
 import { SUBJECTS } from '../review/model';
 import './ChildStudy.css';
 
@@ -119,7 +119,7 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, timeline, today, capac
   });
   const tutorCard = ({ task, tutor, state, steps, deadline, reserve }: typeof entries[number]) => {
     const phase = state.phases[0];
-    const minutes = steps.filter(step => step.day === today && step.phase === phase).reduce((sum, step) => sum + step.minutes, 0);
+    const minutes = tutorMinutesOn(steps, today, phase);
     const hints = tutor.wbs?.hints.filter(hint => hint.phase === phase) ?? [];
     const instruction = (hints.find(hint => hint.day === today) ?? hints.find(hint => hint.day > today) ?? hints.at(-1))?.instruction;
     const notes = [

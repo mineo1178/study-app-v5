@@ -7,7 +7,7 @@ import type { TutorGantt } from './tutor-gantt';
 import { isCalculationTask } from '../daily-calculation-view';
 import { confirmedStudyTests, DEFAULT_CALENDAR, roundStudyStart, type EventCalendar } from './events';
 import { pendingRecoveryDeadline, tutorDeadlines } from './schedule-sync';
-import { tutorWorkflow } from './tutor-workflow';
+import { tutorMinutesOn, tutorWorkflow } from './tutor-workflow';
 
 function cycleDays(unit: string, calendar: EventCalendar) {
   return { startDay: roundStudyStart(unit, calendar), testDays: confirmedStudyTests(calendar).map(event => event.day) };
@@ -153,7 +153,7 @@ export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule 
     .slice(0, 3);
 
   const next = agenda.flatMap(entry => entry.steps.filter(step => step.day > today).map(step => ({
-    task: entry.task, day: step.day, phase: step.phase, minutes: step.minutes,
+    task: entry.task, day: step.day, phase: step.phase, minutes: tutorMinutesOn(entry.steps, step.day, step.phase),
   }))).sort((a, b) => a.day.localeCompare(b.day))[0];
   const reviewTomorrow = candidates.find(({ state, deadline }) => !pendingRecoveryDeadline(deadline, today) && retryLater(state, today))?.task;
   const deferred = candidates.some(({ state, deadline }) => !pendingRecoveryDeadline(deadline, today) && state.phases.length > 0 && state.deferredDay === today);

@@ -108,6 +108,10 @@ export function tutorWorkflow(task: PlanningTask) {
     deferredDay: progress?.deferredAt ? getJstDay(progress.deferredAt) : null };
 }
 
+export function tutorMinutesOn(steps: readonly TutorStep[], day: string, phase: TutorPhase) {
+  return steps.reduce((total, step) => total + (step.day === day && step.phase === phase ? step.minutes : 0), 0);
+}
+
 export function tutorStepPending(state: ReturnType<typeof tutorWorkflow>, step: TutorStep) {
   return state.phases.includes(step.phase) && step.day !== state.deferredDay &&
     (!(step.phase === 'review' || step.phase === 'check') || !state.retryDay || step.day > state.retryDay);

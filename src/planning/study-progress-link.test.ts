@@ -8,7 +8,7 @@ import {oldItem} from './official-schedule';
 import {todayStudyChoices,todayTutorFocus} from './study-pacemaker';
 import {projectTutorDates} from './tutor-dates';
 import {tutorGantt} from './tutor-gantt';
-import {recordTutorAction,tutorWorkflow,type TutorRecordAction,type TutorStep} from './tutor-workflow';
+import {recordTutorAction,tutorMinutesOn,tutorWorkflow,type TutorRecordAction,type TutorStep} from './tutor-workflow';
 import {wbsProgress} from './wbs';
 
 const today='2026-11-30',tomorrow='2026-12-01',deadline='2026-12-03';
@@ -40,6 +40,8 @@ it('advances both screens from saved work, preserves evidence, and waits for a p
  const plan=planFor(task),source=structuredClone(plan);
  const pending=view(task,plan);
  expect(pending.choices.due[0].state.phases[0]).toBe('exercise');
+ const split=[step('exercise'),step('exercise'),step('exercise',tomorrow),step('grading')];
+ expect(tutorMinutesOn(split,today,'exercise')).toBe(12);
  expect(wbsProgress(task,plan).value).toBeCloseTo(100*4/30);
  task=save(task,{phase:'exercise'},1);
  const gradedNext=view(task,plan);
