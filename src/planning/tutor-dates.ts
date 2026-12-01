@@ -1,5 +1,6 @@
 import {isCalculationTask} from '../daily-calculation-view';
 import {confirmedStudyTests,DEFAULT_CALENDAR,type EventCalendar} from './events';
+import {CYCLE_UNCONFIRMED,holdCyclePlanning,cycleNotice} from './study-cycle';
 import {bookedScheduleMinutes,displayItem,historyDay,visibleTutorSteps} from './gantt-display';
 import {addDays,type PlanningTask} from './model';
 import type {LearningSchedule,ScheduleItem} from './schedule';
@@ -120,7 +121,7 @@ export function projectTutorDates(tasks:PlanningTask[],plan:LearningSchedule|nul
   const taskBooked=bookedScheduleMinutes([task],liveItem?[liveItem]:[])[today]??0;
   usedToday+=Math.max(0,timeToday-taskBooked);
   if(task.status==='completed')continue;
-  const {fixed:deadlines,deadline,recoveryDeadline,startDay}=tutorStudyWindow(task,plan,adoptedItem,today,calendar);
+  const {fixed:deadlines,deadline,recoveryDeadline,startDay,membership}=tutorStudyWindow(task,plan,adoptedItem,today,calendar);
   const fixed=visibleTutorSteps(task,item).filter(step=>step.day>=today).sort((a,b)=>byDay(a.day,b.day));
   const manual=item.ranges.some(range=>range.day&&range.day>=today)||!!item.stages?.some(step=>step.day>=today)||
    !!task.planning?.ranges.some(range=>range.day&&range.day>=today);
@@ -129,6 +130,8 @@ export function projectTutorDates(tasks:PlanningTask[],plan:LearningSchedule|nul
   const earliest=wbsEarliestDay(latest(today,startDay,deferred&&addDays(deferred,1)),item.tutor?.wbs?.startDay,deadline);
   const row={task,deadline:deadlines[0]??null,recovery:!!recoveryDeadline,
    priority:item.tutor?.wbs?.priority,targetDay:item.tutor?.wbs?.targetDay, fixed,dated,earliest};
+  const notice=cycleNotice(membership);
+  if(holdCyclePlanning(membership,item.tutor?.wbs)){rows.push({...row,parts:[],reason:notice??CYCLE_UNCONFIRMED});continue;}
   if(item.tutor?.wbs?.calculation||isCalculationTask(task)){
    rows.push({...row,parts:[],reason:'毎日計算で実施'});
    continue;

@@ -18,7 +18,7 @@ const WBS=(priority:TutorWbs['priority']):TutorWbs=>({priority,startDay:today,ta
 const step=(phase:TutorEstimate['phase'],minutes:number,conditional=false)=>({phase,minutes,conditional,estimated:true});
 const defaultSteps=[step('exercise',12),step('grading',3),step('correction',5,true),step('check',4)];
 const item=(row:PlanningTask,priority:TutorWbs['priority']='P1')=>({...oldItem(row),
- tutor:{scope:null,steps:[] as TutorStep[],remaining:defaultSteps,wbs:WBS(priority)}});
+ tutor:{scope:null,steps:[] as TutorStep[],remaining:defaultSteps,wbs:row.unit==='第15回'?{...WBS(priority),startDay:next,targetDay:'2026-12-10'}:WBS(priority)}});
 const planFor=(items:ReturnType<typeof item>[],capacities:Record<string,number>)=>({...scheduleFixture(),
  items,capacities,scope:[],calendar});
 
@@ -67,14 +67,14 @@ it('uses live grading, splits a WBS exercise across days and keeps recovery outs
 });
 
 it('identifies unknown work, leaves manual work intact, and uses the calculation route',()=>{
- const unknown=task('unknown'),manual=task('manual'),calc={...task('calc'),subject:'math',category:'計算'};
+ const unknown=task('unknown'),manual=task('manual'),calc={...task('calc'),subject:'math',category:'計算',planning:{...emptyPlan(),deadline:last}};
  manual.planning={...emptyPlan(),ranges:[{id:'scope',day:today,minutes:10,units:1,
   label:'手動範囲',done:false,graded:false,corrected:false,actualDay:null,actualSeconds:null}]};
  const result=projectTutorDates([unknown,manual,calc],planFor([],{[today]:10}),today,{});
- expect(result.summary).toEqual({open:3,dated:1,proposed:0,undated:2,unestimated:1});
+ expect(result.summary).toEqual({open:3,dated:1,proposed:0,undated:2,unestimated:0});
  expect(result.plus30.byTask.get(manual.id)?.reason).toContain('手動');
  expect(result.plus30.byTask.get(calc.id)?.reason).toBe('毎日計算で実施');
- expect(result.plus30.byTask.get(unknown.id)?.reason).toBe('残工程の時間を確認');
+ expect(result.plus30.byTask.get(unknown.id)?.reason).toBe('所属時期未確認');
 });
 
 it('follows the arithmetic WBS phase dates, keeps the Thursday deadline and carries only unfinished phases',()=>{

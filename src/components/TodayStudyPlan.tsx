@@ -4,6 +4,7 @@ import type { LearningSchedule } from '../planning/schedule';
 import type { TutorDateProjection } from '../planning/tutor-dates';
 import type { TutorGantt } from '../planning/tutor-gantt';
 import { nextSavedStudy, todayStudyChoices, todayTutorFocus } from '../planning/study-pacemaker';
+import { holdCyclePlanning } from '../planning/study-cycle';
 import { DEFAULT_CALENDAR } from '../planning/events';
 import { tutorMinutesOn, tutorPhaseNames, type TutorPhase } from '../planning/tutor-workflow';
 import { SUBJECTS } from '../review/model';
@@ -57,9 +58,10 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, timeline, today, capac
   const { due, manual, carryover, recommendations, next, reviewTomorrow, deferred, recoveryWaiting } = useMemo(() =>
     todayStudyChoices(tasks, plan, today, timeline), [tasks, plan, today, timeline]);
   const calendar = plan?.calendar ?? DEFAULT_CALENDAR;
-  const projected = [...timeline.byTask.values()].flatMap(row=>row.steps);
+  const canSuggest = (id:string)=>{const member=timeline.membership.get(id);return !!member&&!holdCyclePlanning(member,timeline.byTask.get(id)?.wbs);};
+  const projected = [...timeline.byTask.values()].filter(row=>canSuggest(row.task.id)).flatMap(row=>row.steps);
   const calculation = [...timeline.byTask.values()].flatMap(row=>{
-    const hints=row.calculation?row.steps.filter(step=>step.day===today&&step.kind!=='recovery'):[];
+    const hints=row.calculation&&canSuggest(row.task.id)?row.steps.filter(step=>step.day===today&&step.kind!=='recovery'):[];
     return hints.length?[{task:row.task,hints}]:[];
   }).sort((a,b)=>Number(b.hints.some(step=>step.phase==='exercise'))-Number(a.hints.some(step=>step.phase==='exercise')))[0];
   const orderedDue = [...due].sort((a, b) => (a.tutor.wbs?.priority ?? 'P2').localeCompare(b.tutor.wbs?.priority ?? 'P2') ||
@@ -139,7 +141,7 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, timeline, today, capac
 
   return <section className="child-study today-study-plan" aria-label="今日の学習プラン">
     <header className="child-heading">
-      <div><h2>今日の学習プラン</h2><p>{date}</p></div>
+      <div><h2>今日の学習プラン</h2><p>{date}{timeline.cycles.current&&' ／ '+timeline.cycles.current.unit}</p></div>
       <button type="button" className="child-secondary" onClick={onSchedule}>これからの予定</button>
     </header>
     {error && <p role="status">保存されている学習内容を表示しています。</p>}

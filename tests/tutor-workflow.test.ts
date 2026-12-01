@@ -8,7 +8,7 @@ import { scheduleTask } from './schedule-fixture';
 const today = '2026-11-28';
 const now = Date.parse(today + 'T09:00:00+09:00');
 const binding = 'a'.repeat(64);
-const task: PlanningTask = { ...scheduleTask, unit: '第14回', planning: emptyPlan() };
+const task: PlanningTask = { ...scheduleTask, unit: '第14回', planning: {...emptyPlan(),deadline:'2027-02-05'} };
 const record = (source: PlanningTask, action: TutorAction, at: number) => ({
   ...source, planning: recordTutorAction(source, source.planning!, action, at),
 });

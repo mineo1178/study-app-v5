@@ -1,11 +1,13 @@
 import type {CalculationAttempt} from '../daily-calculation';
 import {isCalculationTask} from '../daily-calculation-view';
 import {getJstDay} from '../review/model';
-import {confirmedStudyTests,type EventCalendar} from './events';
+import {activeStudyCycles,confirmedStudyTests,type EventCalendar} from './events';
 import {boundProposals,displayItem} from './gantt-display';
 import {addDays,validDay,type PlanningTask} from './model';
 import type {LearningSchedule} from './schedule';
 import {tutorAgenda} from './study-pacemaker';
+import {cycleNotice,holdCyclePlanning,taskStudyCycle} from './study-cycle';
+import {tutorWorkflow} from './tutor-workflow';
 import type {DraftStep,TutorDateProjection} from './tutor-dates';
 import type {TutorPhase,TutorStep,TutorWbs} from './tutor-workflow';
 
@@ -13,7 +15,7 @@ type Period={start:string;end:string};
 type CalculationActual={date:string;phase:'exercise'|'correction';seconds:number;score:number};
 type GanttPlanRow={task:PlanningTask;window:Period|null;tutorPeriod:Period|null;fixedPeriod:Period|null;days:string[];
  adopted:TutorStep[];steps:DraftStep[];deadline:string|null;reason:string|null;
- recovery:boolean;wbs?:TutorWbs;calculation:boolean;unplacedMinutes:number};
+ recovery:boolean;wbs?:TutorWbs;calculation:boolean;unplacedMinutes:number;unverifiedPlacement:boolean};
 const phaseOrder:Record<TutorPhase,number>={exercise:0,grading:1,correction:2,check:3,review:4};
 const sortDays=(days:(string|null|undefined)[])=>[...new Set(days.filter((day):day is string=>!!day&&validDay(day)))].sort();
 const period=(days:(string|null|undefined)[]):Period|null=>{
@@ -30,6 +32,9 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
   while(testDays.has(day)||(confirmed?.[day]??(plan?.confirmedCapacityDays?.includes(day)?plan.capacities[day]:null))===0)day=addDays(day,1);
   return day;
  };
+ const cycles=activeStudyCycles(calendar,today);
+ const adoptedItems=new Map(plan?.items.map(item=>[item.taskId,item]));
+ const membership=new Map(tasks.map(task=>[task.id,taskStudyCycle(task,adoptedItems.get(task.id),calendar)]));
  const agenda=new Map(tutorAgenda(tasks,plan,today,calendar).map(entry=>[entry.task.id,entry]));
  const calculationActuals=new Map<string,CalculationActual[]>();
  for(const row of attempts){
@@ -47,8 +52,22 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
    ...boundProposals(task,plan).filter(({record})=>record.selected).map(({record})=>record.adoptedDay)]);
   const calculation=!!wbs?.calculation||isCalculationTask(task);
   const steps:DraftStep[]=[],deadline=draft?.deadline??null;
+  const periodStatus=membership.get(task.id)!;
+  const notice=cycleNotice(periodStatus);
+  const recovery=!holdCyclePlanning(periodStatus,wbs)&&!!deadline&&deadline<today;
+  const kind=recovery?'recovery' as const:'wbs' as const;
   let hasConflict=false;
-  if(wbs&&calculation){
+  if(holdCyclePlanning(periodStatus,wbs)&&wbs){
+   const state=tutorWorkflow(task);
+   for(const hint of wbs.hints){
+    const optionalReview=hint.phase==='review'&&state.phases.includes('check')&&!task.planning?.tutorProgress?.reviewedAt;
+    if(!calculation&&!state.phases.includes(hint.phase)&&!optionalReview||adopted.some(step=>step.day===hint.day&&step.phase===hint.phase))continue;
+    if(calculation&&calculationActuals.get(task.id)?.some(entry=>entry.date===hint.day&&(entry.phase===hint.phase||entry.score===7)))continue;
+    steps.push({taskId:task.id,day:hint.day,phase:hint.phase,minutes:hint.minutes,estimated:true,
+     conditional:optionalReview||hint.phase==='correction'&&(calculation||state.count===null),kind:'wbs',additionalMinutes:0,
+     wbsDay:hint.day,instruction:hint.instruction,source:calculation?'calculation':'wbs'});
+   }
+  }else if(wbs&&calculation){
    const actual=calculationActuals.get(task.id)??[];
    let previousGroup='',lastDay='';
    for(const hint of [...wbs.hints].sort((a,b)=>a.day.localeCompare(b.day)||phaseOrder[a.phase]-phaseOrder[b.phase])){
@@ -61,7 +80,7 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
     if(actual.some(entry=>entry.date===day&&(entry.phase===hint.phase||entry.score===7)))continue;
     steps.push({taskId:task.id,day,phase:hint.phase,minutes:hint.minutes,estimated:true,
      conditional:hint.phase==='correction'&&!actual.some(entry=>entry.date===day&&entry.phase==='exercise'),
-     kind:deadline&&day>deadline?'recovery':'wbs',additionalMinutes:0,wbsDay:hint.day,instruction:hint.instruction,source:'calculation'});
+     kind,additionalMinutes:0,wbsDay:hint.day,instruction:hint.instruction,source:'calculation'});
    }
   }else if(wbs){
    let lastDay=today;
@@ -75,7 +94,7 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
      break;
     }
     steps.push({taskId:task.id,day,phase:part.phase,minutes:part.minutes,estimated:true,conditional:part.conditional,
-     kind:deadline&&day>deadline?'recovery':'wbs',additionalMinutes:0,wbsDay:part.wbsDay,instruction:part.instruction,source:'wbs'});
+     kind,additionalMinutes:0,wbsDay:part.wbsDay,instruction:part.instruction,source:'wbs'});
     lastDay=day;
    }
    const checkDay=sortDays([...adopted,...steps].filter(step=>step.phase==='check').map(step=>step.day)).at(-1);
@@ -84,7 +103,7 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
       !parts.some(part=>part.phase==='review')&&!adopted.some(step=>step.phase==='review')){
     const day=ordinaryDay(reviewHint.day>checkDay?reviewHint.day:checkDay);
     steps.push({taskId:task.id,day,phase:'review',minutes:reviewHint.minutes,estimated:true,conditional:true,
-     kind:deadline&&day>deadline?'recovery':'wbs',additionalMinutes:0,wbsDay:reviewHint.day,instruction:reviewHint.instruction,source:'wbs'});
+     kind,additionalMinutes:0,wbsDay:reviewHint.day,instruction:reviewHint.instruction,source:'wbs'});
    }
   }else{
    steps.push(...draft?.steps??[]);
@@ -94,15 +113,15 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
   const tutorPeriod=period(wbs?[wbs.startDay,wbs.targetDay,...ordinaryStages,...adopted.map(step=>step.day)]:days);
   const fixedPeriod=period(fixed);
   const window=period([tutorPeriod?.start,tutorPeriod?.end,fixedPeriod?.start,fixedPeriod?.end,...days]);
-  const reason=hasConflict?'採用済み工程の前に残工程を実施できる日を確認':calculation?
+  const reason=notice??(!recovery&&deadline&&steps.some(step=>step.day>deadline&&!step.conditional)?'日程不整合':null)??(hasConflict?'採用済み工程の前に残工程を実施できる日を確認':calculation?
    (wbs?'毎日計算の反復予定と履歴を表示':'毎日計算の反復日が未登録'):
    !window?(draft?.reason==='残工程の時間を確認'?'演習の範囲または目安時間を確認':draft?.reason??'WBSの工程日・残工程を確認'):
-   draft?.reason==='残工程の時間を確認'?'残工程を見積もるため演習範囲・時間を確認':null;
-  const recovery=steps.some(step=>step.kind==='recovery')||!!(wbs&&deadline&&wbs.targetDay>deadline);
+   draft?.reason==='残工程の時間を確認'?'残工程を見積もるため演習範囲・時間を確認':null);
   return [task.id,{task,window,tutorPeriod,fixedPeriod,days:sortDays([...fixed,...days]),adopted,steps,deadline,reason,recovery,
-   wbs,calculation,unplacedMinutes:projection.remainingAfterBase.get(task.id)??0}] as const;
+   wbs,calculation,unplacedMinutes:projection.remainingAfterBase.get(task.id)??0,
+   unverifiedPlacement:!periodStatus.verified&&!fixedPeriod&&!calculation}] as const;
  }));
- return {byTask,agenda,calculationActuals};
+ return {byTask,agenda,calculationActuals,membership,cycles};
 }
 
 export type TutorGantt=ReturnType<typeof tutorGantt>;
@@ -112,7 +131,7 @@ export function ganttPlanSummary(rows:Iterable<GanttPlanRow>){
   wbs:total.wbs+Number(!!row.wbs&&!!row.tutorPeriod),
   datedSteps:total.datedSteps+row.adopted.length+row.steps.length,
   booked:total.booked+Number(!!row.fixedPeriod),
-  unplaced:total.unplaced+Number(row.unplacedMinutes>0),
+  unplaced:total.unplaced+Number(row.unplacedMinutes>0||row.unverifiedPlacement),
   missing:total.missing+Number(!row.window),
  }),{wbs:0,datedSteps:0,booked:0,unplaced:0,missing:0});
 }

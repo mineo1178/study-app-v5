@@ -1,4 +1,5 @@
-import {automaticDeadline,confirmedStudyTests,DEFAULT_CALENDAR,roundStudyStart,type EventCalendar} from './events';
+import {confirmedStudyTests,DEFAULT_CALENDAR,type EventCalendar} from './events';
+import {cycleNotice,holdCyclePlanning,taskStudyCycle} from './study-cycle';
 import {tutorWorkflow} from './tutor-workflow';
 import {workloadEvidence} from './workload';
 import {bookedScheduleMinutes} from './gantt-display';
@@ -25,19 +26,18 @@ const tutorDays=(item:ScheduleItem)=>item.tutor?.steps.map(step=>step.day)??[];
 const dates=(item:ScheduleItem)=>item.stages?.length?item.stages:item.ranges;
 const historicalSlots=(item:ScheduleItem)=>dates(item).filter(r=>r.day).map(r=>[r.day,r.minutes].join(':')).sort();
 
-export function tutorDeadlines(task:PlanningTask,current:LearningSchedule|null,item?:ScheduleItem,calendar=DEFAULT_CALENDAR){
- const round=automaticDeadline(task.unit,calendar);
- return [...new Set([task.planning?.deadline,item?.deadline,
-  ...current?.scope.filter(s=>s.unit===task.unit&&s.subjects.includes(task.subject as ScheduleItem['subject'])).map(s=>s.deadline)??[],
-  round.confirmed?round.day:null,
- ].filter((day):day is string=>!!day&&validDay(day)))].sort();
+export function tutorDeadlines(task:PlanningTask,current:LearningSchedule|null,item?:ScheduleItem,calendar=DEFAULT_CALENDAR,wbs=item?.tutor?.wbs){
+ const {cycle}=taskStudyCycle(task,item,calendar,wbs);
+ const scope=cycle&&item?current?.scope.filter(s=>s.unit===task.unit&&s.subjects.includes(item.subject)&&
+  s.deadline&&s.deadline<=cycle.end&&(!cycle.start||s.deadline>=cycle.start)).map(s=>s.deadline)??[]:[];
+ return [...new Set([task.planning?.deadline,item?.deadline,cycle?.end,...scope]
+  .filter((day):day is string=>!!day&&validDay(day)))].sort();
 }
 
 export function tutorDeadlineReview(task:PlanningTask,current:LearningSchedule|null,item:ScheduleItem|undefined,calendar:EventCalendar){
- const round=automaticDeadline(task.unit,calendar);
- const limit=round.day;
+ const membership=taskStudyCycle(task,item,calendar),limit=membership.cycle?.end;
  const later=limit?tutorDeadlines(task,current,item,calendar).filter(day=>day>limit):[];
- return [round.review,...(later.length?['保存済み期限 '+later.join('・')+' と回の完了期限 '+round.day+' の相違を要確認']:[])].filter(Boolean).join('／');
+ return [cycleNotice(membership),...(later.length?['保存済み期限 '+later.join('・')+' と回の完了期限 '+limit+' の相違を要確認']:[])].filter(Boolean).join('／');
 }
 
 // The saved capacities are ordinary study time with no recovery-specific designation.
@@ -46,11 +46,12 @@ export function pendingRecoveryDeadline(deadline:string|null|undefined,today:str
  return deadline&&deadline<today?deadline:null;
 }
 
-export function tutorStudyWindow(task:PlanningTask,current:LearningSchedule|null,item:ScheduleItem|undefined,today:string,calendar=DEFAULT_CALENDAR){
- const fixed=tutorDeadlines(task,current,item,calendar);
- const recoveryDeadline=task.status==='completed'?null:pendingRecoveryDeadline(fixed[0],today);
+export function tutorStudyWindow(task:PlanningTask,current:LearningSchedule|null,item:ScheduleItem|undefined,today:string,calendar=DEFAULT_CALENDAR,wbs=item?.tutor?.wbs){
+ const membership=taskStudyCycle(task,item,calendar,wbs);
+ const fixed=tutorDeadlines(task,current,item,calendar,wbs);
+ const recoveryDeadline=task.status==='completed'||!membership.verified?null:pendingRecoveryDeadline(fixed[0],today);
  const deadline=recoveryDeadline?null:fixed[0]??null;
- return {fixed,deadline,recoveryDeadline,startDay:roundStudyStart(task.unit,calendar),testDays:confirmedStudyTests(calendar).map(test=>test.day)};
+ return {fixed,deadline,recoveryDeadline,membership,startDay:membership.cycle?.start??null,testDays:confirmedStudyTests(calendar).map(test=>test.day)};
 }
 
 function sameHistoricalSlots(old:ScheduleItem,proposed:ScheduleItem,today:string){
@@ -98,7 +99,8 @@ function heldReason(entry:SyncTask,item:ScheduleItem,old:ScheduleItem|undefined,
  if(!item.tutor&&old?.tutor)return '家庭教師の工程予定を保持';
  const protectedReason=item.tutor?'':tutorScheduleProtection(task,item,old);
  if(protectedReason)return protectedReason;
- const {fixed,deadline,recoveryDeadline,startDay,testDays}=tutorStudyWindow(task,input.current,old,input.today,input.calendar);
+ const {fixed,deadline,recoveryDeadline,startDay,testDays,membership}=tutorStudyWindow(task,input.current,old,input.today,input.calendar,item.tutor?.wbs);
+ if(holdCyclePlanning(membership,item.tutor?.wbs))return cycleNotice(membership)??'';
  if(!item.tutor&&item.deadline&&fixed.some(d=>d!==item.deadline))return '確定期限と候補の期限が競合';
  const days=item.tutor?tutorDays(item):Object.keys(item.dailyWork);
  if(days.some(day=>day<input.today))return '候補に過去の予定日が含まれる';

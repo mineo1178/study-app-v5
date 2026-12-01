@@ -9,7 +9,7 @@ import type {DraftStep,TutorDateProjection} from '../planning/tutor-dates';
 import {ganttPlanSummary,tutorGantt,type TutorGantt} from '../planning/tutor-gantt';
 import type {CalculationAttempt} from '../daily-calculation';
 import {EventRow} from './EventRow';
-import {automaticDeadline,DEFAULT_CALENDAR,roundStudyStart,type EventCalendar,type DeadlineChange} from '../planning/events';
+import {DEFAULT_CALENDAR,type EventCalendar,type DeadlineChange} from '../planning/events';
 import {PaceDashboard} from './PaceDashboard';
 import {ProgressComparison} from './ProgressComparison';
 import {ganttLag} from '../planning/gantt-lag';
@@ -25,13 +25,19 @@ import type { PlanningTask } from '../planning/model';
 import type { LearningSchedule } from '../planning/schedule';
 import { addDays,monday } from '../planning/model';
 import { SUBJECTS } from '../review/model';
-import { ganttRows,contiguousRuns,gridDay,taskCounts,compareRounds,type GanttRow } from '../planning/gantt-grid';
+import { cycleGanttRows,contiguousRuns,gridDay,taskCounts,type GanttRow } from '../planning/gantt-grid';
 import './ScheduleGrid.css';
-const short=(day:string)=>`${Number(day.slice(5,7))}/${Number(day.slice(8))}`;
 const weekday=(day:string)=>new Date(day+'T00:00:00Z').getUTCDay();
 const phaseLabel={exercise:'演習',grading:'採点',correction:'直し',check:'確認',review:'再復習'} as const;
+const yearOf=(day:string)=>day.slice(0,4);
 const phaseText=(phases:readonly string[])=>phases.map(phase=>phases.length>2?phase[0]:phase).join('・');
 export function ScheduleGrid({recovery,tutorDates,tasks,plan,today,start,span,onStart,onSpan,onSelect,selectedId,children,onManage,onDetails,onEdit,importDisabled,proposal,calendar=DEFAULT_CALENDAR,deadlineHistory=[],confirmed,calculationAttempts,calculationReadError,livePlan,unconfirmed}:{recovery:RecoverySchedule;tutorDates:TutorDateProjection;tasks:PlanningTask[];plan:LearningSchedule|null;today:string;start:string;span:number;onStart:(d:string)=>void;onSpan:(n:number)=>void;onSelect:(id:string,day?:string,draft?:DraftStep[])=>void;selectedId:string;children?:React.ReactNode;onManage:()=>void;onDetails:()=>void;onEdit:WbsSave;importDisabled:boolean;proposal?:LearningSchedule|null;calendar?:EventCalendar;deadlineHistory?:DeadlineChange[];confirmed?:Record<string,number>|null;calculationAttempts?:CalculationAttempt[];calculationReadError?:boolean;livePlan?:TutorGantt;unconfirmed?:boolean}){
+ const short=(day:string,withYear=yearOf(day)!==yearOf(today))=>`${withYear?yearOf(day)+'/':''}${Number(day.slice(5,7))}/${Number(day.slice(8))}`;
+ const displayCycle=(cycle:TutorGantt['cycles']['current'])=>{
+  if(!cycle)return null;
+  const year=yearOf(cycle.end)!==yearOf(today)||!!cycle.start&&yearOf(cycle.start)!==yearOf(cycle.end);
+  return cycle.unit+'（'+(cycle.start?short(cycle.start,year)+'〜':'')+short(cycle.end,year)+'）';
+ };
  const [analyzing,setAnalyzing]=useState(false),[centerKey,setCenterKey]=useState(0);
  const [expanded,setExpanded]=useState<Set<string>>(()=>new Set()),scroll=useRef<HTMLDivElement>(null),days=useMemo(()=>Array.from({length:span},(_,i)=>addDays(start,i)),[start,span]);
  const [incompleteOnly,setIncompleteOnly]=useState(true);
@@ -43,12 +49,12 @@ export function ScheduleGrid({recovery,tutorDates,tasks,plan,today,start,span,on
  const estimatedFrom=addDays(today,14);
  const dailySlots=[...draft.byDate].slice(0,7);
  const visibleTasks=useMemo(()=>incompleteOnly?tasks.filter(task=>task.status!=='completed'):tasks,[tasks,incompleteOnly]);
- const {byTask:timeline,agenda:agendaByTask,calculationActuals}=useMemo(
+ const {byTask:timeline,agenda:agendaByTask,calculationActuals,membership,cycles}=useMemo(
   ()=>livePlan??tutorGantt(tasks,plan,today,tutorDates,calendar,confirmed,calculationAttempts),
   [livePlan,tasks,plan,today,tutorDates,calendar,confirmed,calculationAttempts]);
  const planCounts=ganttPlanSummary(timeline.values());
  const tutorStepsByTask=useMemo(()=>new Map([...agendaByTask].map(([id,entry])=>[id,entry.steps])),[agendaByTask]);
- const nextTutor=[...agendaByTask.values()].flatMap(({task,state,steps,deadline})=>steps.filter(step=>
+ const nextTutor=[...agendaByTask.values()].filter(entry=>entry.membership.verified).flatMap(({task,state,steps,deadline})=>steps.filter(step=>
   step.phase===state.phases[0]&&!step.conditional&&step.day>=today&&(!deadline||step.day<=deadline)).map(step=>({task,step,minutes:tutorMinutesOn(steps,step.day,step.phase)})))
   .sort((a,b)=>a.step.day.localeCompare(b.step.day))[0];
  const week=monday(today),nextWeek=addDays(week,7),followingWeek=addDays(week,14);
@@ -70,10 +76,10 @@ export function ScheduleGrid({recovery,tutorDates,tasks,plan,today,start,span,on
  const totals=progressSummary(tasks,plan,today);
  const reference=referenceSummary(tasks,plan,start,days.at(-1)!);
  const proposalAllocations=previewScheduleRanges(tasks,plan,proposal)??recovery.allocations;
- const allRows=useMemo(()=>ganttRows(tasks,plan,undefined,incompleteOnly),[tasks,plan,incompleteOnly]);
+ const allRows=useMemo(()=>cycleGanttRows(tasks,plan,membership,cycles,today,new Set(),incompleteOnly),[tasks,plan,membership,cycles,today,incompleteOnly]);
  const groupKeys=useMemo(()=>allRows.filter(row=>row.kind!=='task').map(row=>row.key),[allRows]);
  const collapsed=useMemo(()=>new Set(groupKeys.filter(key=>!expanded.has(key))),[groupKeys,expanded]);
- const rows=useMemo(()=>ganttRows(tasks,plan,collapsed,incompleteOnly),[tasks,plan,collapsed,incompleteOnly]);
+ const rows=useMemo(()=>cycleGanttRows(tasks,plan,membership,cycles,today,collapsed,incompleteOnly),[tasks,plan,membership,cycles,today,collapsed,incompleteOnly]);
  const [jump,setJump]=useState<{id:string;day:string}|null>(null);
  const changeStart=(day:string)=>{setJump(null);onStart(day);};
  function reveal(id:string,day:string){
@@ -102,7 +108,9 @@ export function ScheduleGrid({recovery,tutorDates,tasks,plan,today,start,span,on
   </strong>);
  useEffect(()=>{const el=scroll.current;if(!el||jump)return;const axis=el.querySelector('.sheet-axis'),cell=el.querySelector('.sheet-axis .sheet-today');if(!axis||!cell)return;const left=axis.getBoundingClientRect().left-el.getBoundingClientRect().left+el.scrollLeft,offset=cell.getBoundingClientRect().left-axis.getBoundingClientRect().left,fixed=(el.querySelector('.sheet-name')?.getBoundingClientRect().width??0)+(el.querySelector('.wbs-progress')?.getBoundingClientRect().width??0);el.scrollLeft=span===29?Math.max(0,left+offset-fixed-(Math.max(74,el.clientWidth-fixed)-74)/2):0;},[start,span,centerKey,jump]);
  const toggle=(key:string)=>setExpanded(old=>{const next=new Set(old);if(next.has(key))next.delete(key);else next.add(key);return next;});
- function renderRow(row:GanttRow){const counts=taskCounts(row.tasks),indicators=lagIndicators(row.tasks,plan,today,row.kind!=='task'),task=row.task,audits=row.tasks.map(t=>adoptedAudit(t,plan,calendar)),suggestions=proposalAllocations.filter(a=>row.tasks.some(t=>t.id===a.taskId)),progress=task?wbsProgress(task,plan):null;
+ function renderRow(row:GanttRow){
+ if(row.kind==='section')return <div key={row.key} className="sheet-row" role="row"><div className="sheet-name" role="rowheader"><button type="button" className="sheet-group-name" aria-expanded={!collapsed.has(row.key)} onClick={()=>toggle(row.key)}>{row.label}（{row.tasks.filter(task=>task.status!=='completed').length}件未完了）</button></div><div className="wbs-progress" role="cell"/><div className="sheet-timeline" role="cell"/></div>;
+ const counts=taskCounts(row.tasks),indicators=lagIndicators(row.tasks,plan,today,row.kind!=='task'),task=row.task,audits=row.tasks.map(t=>adoptedAudit(t,plan,calendar)),suggestions=proposalAllocations.filter(a=>row.tasks.some(t=>t.id===a.taskId)),progress=task?wbsProgress(task,plan):null;
  const taskPlan=task?timeline.get(task.id):undefined;
  const shown=incompleteOnly?row.tasks.filter(t=>t.status!=='completed'):row.tasks;
  const facts=days.map(day=>{
@@ -118,7 +126,7 @@ export function ScheduleGrid({recovery,tutorDates,tasks,plan,today,start,span,on
   const label=task?phaseText([...new Set(steps.map(step=>phaseLabel[step.phase]))]):steps.length+'工程';
   const recovery=row.tasks.some(t=>{
    const entry=agendaByTask.get(t.id);
-   return entry?.deadline&&day>entry.deadline&&entry.steps.some(step=>step.day===day);
+   return timeline.get(t.id)?.recovery&&entry?.deadline&&day>entry.deadline&&entry.steps.some(step=>step.day===day);
   });
   const detail=(task?taskDisplayTitle(task):row.label)+' '+day+' 家庭教師の予定 '+names+
    (task?'（'+(steps.some(step=>step.estimated)?'約':'')+steps.reduce((n,step)=>n+step.minutes,0)+'分）':'')+
@@ -131,10 +139,11 @@ export function ScheduleGrid({recovery,tutorDates,tasks,plan,today,start,span,on
   const matching=taskPlan.steps.filter(step=>step.day===day);
   if(!matching.length)return [];
   const recovery=matching.every(step=>step.kind==='recovery');
+  const periodNote=taskPlan.reason==='所属時期未確認'||taskPlan.reason==='日程不整合'?taskPlan.reason:null;
   const needsTime=matching.some(step=>step.kind==='additional');
   const minutes=matching.reduce((n,step)=>n+step.minutes,0);
   const phases=[...new Set(matching.map(step=>taskPlan.calculation&&step.phase==='exercise'?'計算':phaseLabel[step.phase]))];
-  const scope=recovery?'回復の概算日程（別枠未承認）':taskPlan.calculation?'毎日計算の反復予定':day>=estimatedFrom?'家庭教師WBS・先の概算日程':'家庭教師WBS・概算日程';
+  const scope=periodNote??(recovery?'回復の概算日程（別枠未承認）':taskPlan.calculation?'毎日計算の反復予定':day>=estimatedFrom?'家庭教師WBS・先の概算日程':'家庭教師WBS・概算日程');
   const review=needsTime?'（追加時間が必要）':'';
 
   const name=taskDisplayTitle(task??taskPlan.task)+' '+day+' '+scope+review+' '+phases.join('・')+' 約'+minutes+'分';
@@ -148,32 +157,33 @@ export function ScheduleGrid({recovery,tutorDates,tasks,plan,today,start,span,on
  const primaryPeriod=rail??window;
  const forecastBar=rail&&taskPlan&&[false,true].flatMap(recovery=>
   contiguousRuns(days.map(day=>day>=rail.start&&day<=rail.end&&
-   (!!taskPlan.deadline&&day>taskPlan.deadline)===recovery)).map(run=><span key={String(recovery)}
+   (taskPlan.recovery&&!!taskPlan.deadline&&day>taskPlan.deadline)===recovery)).map(run=><span key={String(recovery)}
    className={'sheet-run sheet-tutor-window'+(recovery?' is-recovery':'')} data-wbs-window={`${rail.start}/${rail.end}`}
    style={{left:`calc(${run.start} * var(--day-width) + 2px)`,width:`calc(${run.end-run.start+1} * var(--day-width) - 4px)`}}
    title={taskDisplayTitle(taskPlan.task)+' '+rail.start+'〜'+rail.end+(recovery?'（回復・別枠未承認）':'（概算期間）')}/>));
  const outside=window?window.start>days.at(-1)!||window.end<days[0]?window.start:
   window.end>days.at(-1)!?window.end:window.start<days[0]?window.start:null:null;
  const alerts=learningAlerts(row.tasks,plan,calendar,today),warning=task&&alerts.rows[0]?deadlineLabel(alerts.rows[0]):null,candidate=task?catalogCandidateInfo(task):null;
- const roundDeadline=row.kind==='unit'?automaticDeadline(row.label,calendar):null,taskDue=alerts.rows.filter(r=>r.deadline.confirmed&&r.deadline.day).sort((a,b)=>a.deadline.day!.localeCompare(b.deadline.day!))[0];
- const roundStart=row.kind==='unit'?roundStudyStart(row.label,calendar):null;
+ const roundDeadline=row.cycle?{day:row.cycle.end,confirmed:true,basis:row.cycle.basis,review:undefined}:null,taskDue=alerts.rows.filter(r=>r.deadline.confirmed&&r.deadline.day).sort((a,b)=>a.deadline.day!.localeCompare(b.deadline.day!))[0];
+ const roundStart=row.cycle?.start;
  const deadline=roundDeadline?(!roundDeadline.day||!roundDeadline.confirmed)&&taskDue?{...roundDeadline,day:taskDue.deadline.day,confirmed:true,basis:taskDue.deadline.source,taskSpecific:true}:{...roundDeadline,taskSpecific:false}:null;
  const lag=ganttLag(row.tasks,plan,today,row.kind!=='task'),points=lag.manual??lag.goal,pointTitle=indicators.map(i=>i.text+'：'+i.description).join('／'),lines=task?lightningPoints(task,plan,today,start,span):[];
  return <div key={row.key} className={'sheet-row kind-'+row.kind+(task?.id===selectedId?' is-selected':'')} role="row" data-overdue={task&&alerts.overdue.length?true:undefined} data-grid-task={task?.id} data-jump-target={task&&task.id===jump?.id||undefined} data-grid-group={!task?row.key:undefined} onClick={task?()=>onSelect(task.id):undefined}>
  <div className="sheet-name" role="rowheader" style={{'--depth':row.depth} as CSSProperties} data-has-deadline={warning?true:undefined}>{warning&&<span className={"sheet-deadline-badge sheet-deadline-"+warning.tone} role="note" title={warning.description} aria-label={warning.description}><span aria-hidden="true">{warning.tone==='overdue'?'⚠':'◷'}</span> {warning.text}</span>}{task?<button className="sheet-task-name" onClick={e=>{e.stopPropagation();onSelect(task.id);}} title={taskDisplayTitle(task)}>{row.label}</button>:row.tasks.length?<button className="sheet-group-name" title={row.label} aria-expanded={!collapsed.has(row.key)} onClick={()=>toggle(row.key)}><span aria-hidden="true">{collapsed.has(row.key)?'▶':'▼'}</span><span className="sheet-group-label"><span>{row.kind==='subject'?(SUBJECTS[row.label as keyof typeof SUBJECTS]??row.label):row.label}</span>{roundStart&&<small className="sheet-round-deadline">開始 {short(roundStart)}</small>}{deadline&&<small className={"sheet-round-deadline "+(alerts.overdue.length?"sheet-overdue":"")} title={[deadline.basis,deadline.review,'演習・採点・必要な直し・最終確認まで'].filter(Boolean).join('。')}>{alerts.overdue.length?'期限超過・残'+alerts.overdue.length+'件':deadline.day?(deadline.taskSpecific?'課題期限 ':deadline.confirmed?'完了期限 ':'仮案 ')+short(deadline.day):'期限未設定'}</small>}</span><small title={'全課題'+counts.total+'件・完了'+counts.completed+'件・取り組み中'+counts.inProgress+'件・未着手'+counts.notStarted+'件'} aria-label={'全課題'+counts.total+'件・完了'+counts.completed+'件・取り組み中'+counts.inProgress+'件・未着手'+counts.notStarted+'件'}>{counts.completed}/{counts.total}件完了・残{counts.total-counts.completed}件</small></button>:<span>{row.label}（課題未登録）</span>}{candidate&&<small className="sheet-material-candidate" title={candidate.label}>対応未確認</small>}
  {taskPlan&&<div className="sheet-row-plan" data-wbs-status={!window?'missing':window.end<days[0]||window.start>days.at(-1)!?'outside':'visible'}>
   {primaryPeriod&&<span title={primaryPeriod.start+'〜'+primaryPeriod.end}>{taskPlan.calculation?'反復 ':taskPlan.wbs?'WBS ':rail?'概算 ':'予定 '}
-   {short(primaryPeriod.start)}〜{short(primaryPeriod.end)}</span>}
+   {short(primaryPeriod.start,yearOf(primaryPeriod.start)!==yearOf(primaryPeriod.end)||yearOf(primaryPeriod.start)!==yearOf(today))}〜{short(primaryPeriod.end)}</span>}
   {taskPlan.recovery&&<small className="sheet-wbs-recovery">回復・別枠</small>}
+  {(taskPlan.reason==='所属時期未確認'||taskPlan.reason==='日程不整合')&&<small>{taskPlan.reason}</small>}
   {outside&&<button type="button" className="sheet-range-jump" title={outside+'へ移動'}
    aria-label={taskPlan.task.title+' '+outside+'へ移動'}
    onClick={event=>{event.stopPropagation();reveal(taskPlan.task.id,outside);}}>{short(outside)}へ</button>}
-  {taskPlan.reason&&(!window||!taskPlan.calculation)&&<small>{taskPlan.reason}</small>}
+  {taskPlan.reason&&taskPlan.reason!=='所属時期未確認'&&taskPlan.reason!=='日程不整合'&&(!window||!taskPlan.calculation)&&<small>{taskPlan.reason}</small>}
  </div>}</div>
  <div className="sheet-number wbs-progress" role="cell" title={pointTitle}>{task&&progress?<WbsCell task={task} plan={plan} field="progress" onSave={onEdit}><span title={progress.source}>{progress.value===null?'—':Math.round(progress.value*10)/10+'%'} </span><small className="wbs-source">{progress.source}</small>{task.planning?.wbs?.progress!=null&&<small className="wbs-source">手動 {task.planning.wbs.progress}%</small>}</WbsCell>:<span title="件数ベースの課題完了率">{completionPercent(counts.completed,counts.total)}%<small className="wbs-source">件数</small></span>}{points!==null&&<small className={'sheet-points '+(lag.manual!==null?'sheet-lag-manual':'sheet-lag-goal')}>{shortPoints(points)}</small>}</div>
  <div className="sheet-timeline" role="cell">{deadline?.day&&days.includes(deadline.day)&&<span className="sheet-deadline-marker" style={{left:`calc(${days.indexOf(deadline.day)} * var(--day-width) + 2px)`}} title={deadline.basis}>{deadline.taskSpecific?'課題期限':deadline.confirmed?'完了期限':'期限仮案'}</span>}{days.map((day,i)=><span key={day} className={'sheet-slot '+(day===today?'sheet-today':'')+([0,6].includes(weekday(day))?' sheet-weekend':'')} style={{gridColumn:i+1}} data-grid-day={day}/>)}{contiguousRuns(days.map(day=>suggestions.some(a=>a.day===day))).map(run=><button key={'proposal'+run.start} className="sheet-run sheet-proposal" style={{left:'calc('+run.start+' * var(--day-width) + 2px)',width:'calc('+(run.end-run.start+1)+' * var(--day-width) - 4px)'}} aria-label={(task?.title??row.label)+'の推奨予定（未採用）'} title={suggestions.filter(a=>a.day>=days[run.start]&&a.day<=days[run.end]).map(a=>a.day+' '+a.title+' '+a.phase+' '+a.minutes+'分'+(a.recovery?'（期限後の回復案）':'')+'／仮見積').join('／')} onClick={e=>{e.stopPropagation();if(task)onSelect(task.id,days[run.start]);else toggle(row.key);}}/>)}{contiguousRuns(facts.map((fact,index)=>fact.planned&&!row.tasks.some(t=>tutorStepsByTask.get(t.id)?.some(step=>step.day===days[index])))).map(run=><button key={'plan'+run.start} className={"sheet-run sheet-plan"+(audits.some(a=>a.conflict)?" sheet-plan-conflict":"")} style={{left:`calc(${run.start} * var(--day-width) + 2px)`,width:`calc(${run.end-run.start+1} * var(--day-width) - 4px)`}} aria-label={(task?.title??row.label)+'の予定 '+days[run.start]+'〜'+days[run.end]} title={(audits.some(a=>a.conflict)?'期限後予定・計画不整合（保存予定を保持）／':'')+audits.map(a=>a.detail).join('／')+'／予定期間は進捗率ではありません'} onClick={e=>{e.stopPropagation();if(task)onSelect(task.id,days[run.start]);else toggle(row.key);}}/>)}{forecastBar}{tutorButtons}{draftButtons}{contiguousRuns(facts.map(f=>f.actual)).map(run=><button key={'actual'+run.start} className="sheet-run sheet-actual" style={{left:`calc(${run.start} * var(--day-width) + 2px)`,width:`calc(${run.end-run.start+1} * var(--day-width) - 4px)`}} aria-label={(task?.title??row.label)+'の実績 '+days[run.start]+'〜'+days[run.end]} title={days.slice(run.start,run.end+1).map((day,i)=>{const f=facts[run.start+i];return day+'：学習履歴 '+f.seconds+'秒／範囲実績 '+f.actualRanges+'件'+(f.actualTutorPhases.length?'／保存済み工程 '+f.actualTutorPhases.map(phase=>tutorPhaseNames[phase]).join('・'):'')+(f.calculation.length?'／毎日計算 '+f.calculation.map(log=>(log.phase==='exercise'?'初回':'直し')+' '+log.score+'/7点').join('・'):'');}).join('\n')} onClick={e=>{e.stopPropagation();if(task)onSelect(task.id,days[run.start]);else toggle(row.key);}}/>)}{task&&lines.length>0&&<svg className="sheet-lightning" viewBox={"0 0 "+span*74+" 40"} preserveAspectRatio="none" aria-label={task.title+"の進捗比較（左は遅れ・右は先行）"}>{lines.map(line=><polyline key={line.kind} points={line.points} fill="none" stroke={line.kind==='goal'?'#7e22ce':'#dc2626'} strokeWidth="2.5" strokeDasharray={line.kind==='goal'?'6 4':undefined}><title>{line.kind==='goal'?'固定目標':'採用済み手動計画'}との差 {line.difference}pt</title></polyline>)}</svg>}</div></div>;
  }
- return <section className="sheet-gantt" aria-label="学習スケジュール"><header className="sheet-title"><div><h2>学習スケジュール</h2><p>{[...new Set(tasks.map(t=>t.unit))].sort(compareRounds).join('・')}</p></div><button className="sheet-update" disabled={importDisabled} onClick={onManage}>保護者用ファイル取込</button></header><PaceDashboard recovery={recovery} calendar={calendar} deadlineHistory={deadlineHistory} proposal={proposal} tasks={tasks} plan={plan} today={today} onSelect={onSelect}/><details className="sheet-analysis" onToggle={e=>setAnalyzing(e.currentTarget.open)}><summary>進捗分析（赤・紫）</summary>{analyzing&&<>{tasks.filter(t=>{const lag=ganttLag([t],plan,today);return lag.manual!==null||lag.goal!==null;}).map(t=><ProgressComparison key={t.id} task={t} plan={plan} today={today}/>)}{totals.comparable===0&&<p>比較できる実績・日別予定・固定基準がまだありません。</p>}</>}</details><div className="sheet-toolbar"><div className="sheet-legend" aria-label="予定・実績と進捗比較の凡例"><span><i className="sheet-plan"/>青い実線：採用・手動予定</span><span><i className="sheet-actual"/>緑：学習実績</span><span><i className="sheet-wbs-key"/>薄青：WBSの着手〜完了見込み ／ 文字付き：工程日</span><span><i className="legend-red"/>赤実線：手動予定との差</span><span><i className="legend-purple"/>紫破線：固定目標との差</span><small>比較線：今日を中心に左＝遅れ／右＝先行／中央＝0pt</small></div><div className="sheet-warning-legend" aria-label="期限警告の凡例"><span><b className="sheet-deadline-badge sheet-deadline-overdue">⚠ 期限超過</b> 赤い警告ラベル：期限超過（未完了かつ確定期限を経過）</span><span><b className="sheet-deadline-badge sheet-deadline-near">◷ 期限接近</b> 確定期限まで0〜3日の未完了課題（当日は期限当日）</span><span>赤実線は手動予定に対する進み具合を表します。</span></div><div className="sheet-actions"><button onClick={()=>changeStart(addDays(start,-span))}>前へ</button><button onClick={()=>{changeStart(addDays(today,-Math.floor(span/2)));setCenterKey(n=>n+1);}}>今日</button><button onClick={()=>changeStart(addDays(start,span))}>次へ</button><label>表示 <select aria-label="ガント表示期間" value={span} onChange={e=>{const n=Number(e.target.value);onSpan(n);changeStart(addDays(today,-Math.floor(n/2)));}}><option value={29}>29日間</option><option value={7}>7日間</option><option value={14}>14日間</option></select></label><button onClick={onDetails}>詳細管理</button><button onClick={()=>setExpanded(new Set(groupKeys))}>全展開</button><button onClick={()=>setExpanded(new Set())}>全折りたたみ</button></div></div>
+ return <section className="sheet-gantt" aria-label="学習スケジュール"><header className="sheet-title"><div><h2>学習スケジュール</h2><p>{cycles.current?'現在 '+displayCycle(cycles.current):'確認済みの現在回なし'}{cycles.current&&!tasks.some(task=>membership.get(task.id)?.cycle?.id===cycles.current?.id)&&'・この時期の確認済み課題なし'}{cycles.next&&' ／ 次回 '+displayCycle(cycles.next)}{cycles.next&&!tasks.some(task=>membership.get(task.id)?.cycle?.id===cycles.next?.id)&&'・この時期の確認済み課題なし'}</p></div><button className="sheet-update" disabled={importDisabled} onClick={onManage}>保護者用ファイル取込</button></header><PaceDashboard recovery={recovery} calendar={calendar} deadlineHistory={deadlineHistory} proposal={proposal} tasks={tasks} plan={plan} today={today} onSelect={onSelect}/><details className="sheet-analysis" onToggle={e=>setAnalyzing(e.currentTarget.open)}><summary>進捗分析（赤・紫）</summary>{analyzing&&<>{tasks.filter(t=>{const lag=ganttLag([t],plan,today);return lag.manual!==null||lag.goal!==null;}).map(t=><ProgressComparison key={t.id} task={t} plan={plan} today={today}/>)}{totals.comparable===0&&<p>比較できる実績・日別予定・固定基準がまだありません。</p>}</>}</details><div className="sheet-toolbar"><div className="sheet-legend" aria-label="予定・実績と進捗比較の凡例"><span><i className="sheet-plan"/>青い実線：採用・手動予定</span><span><i className="sheet-actual"/>緑：学習実績</span><span><i className="sheet-wbs-key"/>薄青：WBSの着手〜完了見込み ／ 文字付き：工程日</span><span><i className="legend-red"/>赤実線：手動予定との差</span><span><i className="legend-purple"/>紫破線：固定目標との差</span><small>比較線：今日を中心に左＝遅れ／右＝先行／中央＝0pt</small></div><div className="sheet-warning-legend" aria-label="期限警告の凡例"><span><b className="sheet-deadline-badge sheet-deadline-overdue">⚠ 期限超過</b> 赤い警告ラベル：期限超過（未完了かつ確定期限を経過）</span><span><b className="sheet-deadline-badge sheet-deadline-near">◷ 期限接近</b> 確定期限まで0〜3日の未完了課題（当日は期限当日）</span><span>赤実線は手動予定に対する進み具合を表します。</span></div><div className="sheet-actions"><button onClick={()=>changeStart(addDays(start,-span))}>前へ</button><button onClick={()=>{changeStart(addDays(today,-Math.floor(span/2)));setCenterKey(n=>n+1);}}>今日</button><button onClick={()=>changeStart(addDays(start,span))}>次へ</button><label>表示 <select aria-label="ガント表示期間" value={span} onChange={e=>{const n=Number(e.target.value);onSpan(n);changeStart(addDays(today,-Math.floor(n/2)));}}><option value={29}>29日間</option><option value={7}>7日間</option><option value={14}>14日間</option></select></label><button onClick={onDetails}>詳細管理</button><button onClick={()=>setExpanded(new Set(groupKeys))}>全展開</button><button onClick={()=>setExpanded(new Set())}>全折りたたみ</button></div></div>
  {unconfirmed&&<p className="sheet-preview-summary" role="status">同期を確認中です。ここには確認済みの学習記録を反映しています。</p>}
  <section className="sheet-preview-summary" aria-label="次の学習">
   <button type="button" aria-pressed={incompleteOnly} onClick={()=>setIncompleteOnly(value=>!value)}>未完了のみ</button>
@@ -224,7 +234,7 @@ export function ScheduleGrid({recovery,tutorDates,tasks,plan,today,start,span,on
     const first=dates[0],last=dates.at(-1);
     const sameDay=steps.filter(step=>step.day===first);
     return <li key={task.id}><button type="button" onClick={()=>onSelect(task.id,first,sameDay)}>{task.unit}・{taskDisplayTitle(task)}</button>
-     {deadline&&<span>期限 {short(deadline)}{wbsPlan?.steps.some(step=>step.day>deadline&&!step.conditional)?
+     {deadline&&<span>期限 {short(deadline)}{wbsPlan?.recovery&&wbsPlan.steps.some(step=>step.day>deadline&&!step.conditional)?
       '・WBSの残工程は期限後の回復案':missesDeadline?'・期限内に全工程は収まりません':reason?'・実行可否未確認':'・学習枠の試算では期限内'}</span>}
      {targetDay&&<span>WBS目標 {short(targetDay)}</span>}
      {wbsPlan?.tutorPeriod&&<span>ガントの概算期間 {short(wbsPlan.tutorPeriod.start)}〜{short(wbsPlan.tutorPeriod.end)}</span>}

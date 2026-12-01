@@ -3,13 +3,14 @@ import {createHash} from 'node:crypto';
 import {mkdir,mkdtemp,readdir,readFile,rm,rmdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
-import {DEFAULT_CALENDAR} from '../../src/planning/events';
+import {activeStudyCycles,DEFAULT_CALENDAR,studyCycles} from '../../src/planning/events';
 import {bookedScheduleMinutes} from '../../src/planning/gantt-display';
 import {addDays,type PlanningTask} from '../../src/planning/model';
 import {replanCapacities} from '../../src/planning/schedule-capacity';
 export {replanCapacities} from '../../src/planning/schedule-capacity';
 import {oldItem} from '../../src/planning/official-schedule';
 import {canonical,materialKey,parseSchedule,type LearningSchedule,type ScheduleItem} from '../../src/planning/schedule';
+import {holdCyclePlanning} from '../../src/planning/study-cycle';
 import {mergeTutorSchedule,RECOVERY_WAITING,tutorDeadlineReview,tutorDeadlines,tutorStudyWindow} from '../../src/planning/schedule-sync';
 import {remainingWbsParts,wbsEarliestDay} from '../../src/planning/tutor-wbs-days';
 import {workloadEvidence} from '../../src/planning/workload';
@@ -228,6 +229,8 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
  const adopted=new Map(current?.items.map(i=>[i.taskId,i]));
  const target=new Set(rounds),live=tasks.map(entry=>entry.task);
  const calendar=input.calendar??DEFAULT_CALENDAR;
+ const {current:activeCycle,next:nextCycle}=activeStudyCycles(calendar,today);
+ const occurrences=studyCycles(calendar);
  const calendarChanged=!!input.wbs&&!!current&&!!input.calendar&&canonical(current.calendar)!==canonical(input.calendar);
  const diagnostics:TutorDiagnostic[]=[];
  const candidates:TutorOption[]=[];
@@ -254,7 +257,10 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
   const legacy=task.planning?.wbs?.startDay||task.planning?.wbs?.endDay||task.planning?.endDay||item.endDay||item.stages?.length||
    item.ranges.some(range=>range.day)||task.planning?.ranges.some(range=>range.day)||task.planning?.questionPlan?.confirmed;
   if(phases[0]==='exercise'&&legacy&&!old?.tutor){row.reason='protected';continue;}
-  const window=tutorStudyWindow(task,current,item,today,calendar);
+  const window=tutorStudyWindow(task,current,item,today,calendar,wbs);
+  const cycle=window.membership.cycle;
+  if(holdCyclePlanning(window.membership,wbs)||cycle&&activeCycle&&occurrences.filter(entry=>entry.unit===task.unit).length>1&&
+     cycle.id!==activeCycle.id&&cycle.id!==nextCycle?.id&&cycle.end>=today){row.reason='protected';continue;}
   const {deadline,startDay,testDays}=window,recoveryDeadline=phases.length?window.recoveryDeadline:null;
   const phaseEstimates=phases.map(phase=>({
    phase,minutes:(phase==='correction'&&state.count!==null?0:minutesOf(freshWbs?.hints.filter(hint=>hint.phase===phase)??[]))||

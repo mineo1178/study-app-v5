@@ -5,12 +5,15 @@ import type { LearningSchedule } from './schedule';
 import type { TutorDateProjection } from './tutor-dates';
 import type { TutorGantt } from './tutor-gantt';
 import { isCalculationTask } from '../daily-calculation-view';
-import { confirmedStudyTests, DEFAULT_CALENDAR, roundStudyStart, type EventCalendar } from './events';
+import { confirmedStudyTests, DEFAULT_CALENDAR, type EventCalendar } from './events';
+import { cycleNotice, taskStudyCycle } from './study-cycle';
+import type { ScheduleItem } from './schedule';
 import { pendingRecoveryDeadline, tutorDeadlines } from './schedule-sync';
 import { tutorMinutesOn, tutorWorkflow } from './tutor-workflow';
 
-function cycleDays(unit: string, calendar: EventCalendar) {
-  return { startDay: roundStudyStart(unit, calendar), testDays: confirmedStudyTests(calendar).map(event => event.day) };
+function cycleDays(task: PlanningTask, item: ScheduleItem | undefined, calendar: EventCalendar) {
+  const membership = taskStudyCycle(task,item,calendar);
+  return { membership, startDay: membership.cycle?.start??null, testDays: confirmedStudyTests(calendar).map(event => event.day) };
 }
 const isCycleDay = (day: string, cycle: ReturnType<typeof cycleDays>) =>
   (!cycle.startDay || day >= cycle.startDay) && !cycle.testDays.includes(day);
@@ -21,7 +24,7 @@ export function tutorAgenda(tasks: PlanningTask[], plan: LearningSchedule | null
     const item = items.get(task.id);
     if (!item?.tutor || item.tutor.wbs?.calculation || task.status === 'completed') return [];
     const state = tutorWorkflow(task);
-    const cycle = cycleDays(task.unit, calendar);
+    const cycle = cycleDays(task, item, calendar);
     const steps = visibleTutorSteps(task, item).filter(step => isCycleDay(step.day, cycle));
     const deadline = tutorDeadlines(task, plan, item, calendar)[0];
     return [{ task, tutor: item.tutor, state, steps, deadline, ...cycle }];
@@ -40,7 +43,8 @@ export function laterStudyCandidates(tasks: PlanningTask[], plan: LearningSchedu
     const item = displayItem(task, plan);
     const state = tutorWorkflow(task);
     if (item.tutor?.wbs?.calculation || item.tutor && !state.phases.length) return [];
-    const cycle = cycleDays(task.unit, calendar);
+    const cycle = cycleDays(task, item, calendar);
+    if (cycleNotice(cycle.membership)) return [];
     const future = visibleTutorSteps(task, item).filter(step => step.day >= today && isCycleDay(step.day, cycle));
     const remaining = item.tutor?.remaining?.filter(step => state.phases.includes(step.phase)) ?? [];
     const hasDatedPlan = future.length || item.ranges.some(range => range.day && range.day >= today) ||
@@ -123,7 +127,7 @@ export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule 
   const calendar = plan?.calendar ?? DEFAULT_CALENDAR;
   const agenda = timeline ? [...timeline.agenda.values()] : tutorAgenda(tasks, plan, today, calendar);
   const entries = new Map(agenda.map(entry => [entry.task.id, entry]));
-  const due = agenda.filter(({ state, steps, deadline }) => canRecommend(state,today) && !pendingRecoveryDeadline(deadline,today) &&
+  const due = agenda.filter(({ state, steps, deadline, membership }) => membership.verified && canRecommend(state,today) && !pendingRecoveryDeadline(deadline,today) &&
     steps.some(step => step.day === today && step.phase === state.phases[0]));
   const assigned = new Set(due.map(entry => entry.task.id));
   const manual = assignmentsOn(tasks, plan, today).filter(({ task, completed }) =>
@@ -131,7 +135,7 @@ export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule 
   for (const { task } of manual) assigned.add(task.id);
 
   const carryover = agenda.flatMap(entry => {
-    if (assigned.has(entry.task.id) || !canRecommend(entry.state, today) || !isCycleDay(today, entry) || pendingRecoveryDeadline(entry.deadline, today)) return [];
+    if (assigned.has(entry.task.id) || cycleNotice(entry.membership) || !canRecommend(entry.state, today) || !isCycleDay(today, entry) || pendingRecoveryDeadline(entry.deadline, today)) return [];
     const phase = entry.state.phases[0];
     const missed = entry.steps.findLast(step => step.phase === phase && step.day < today);
     return missed ? [{ ...entry, missed }] : [];
@@ -152,12 +156,12 @@ export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule 
       a.task.id.localeCompare(b.task.id))
     .slice(0, 3);
 
-  const next = agenda.flatMap(entry => entry.steps.filter(step => step.day > today).map(step => ({
+  const next = agenda.filter(entry=>entry.membership.verified).flatMap(entry => entry.steps.filter(step => step.day > today).map(step => ({
     task: entry.task, day: step.day, phase: step.phase, minutes: tutorMinutesOn(entry.steps, step.day, step.phase),
   }))).sort((a, b) => a.day.localeCompare(b.day))[0];
   const reviewTomorrow = candidates.find(({ state, deadline }) => !pendingRecoveryDeadline(deadline, today) && retryLater(state, today))?.task;
   const deferred = candidates.some(({ state, deadline }) => !pendingRecoveryDeadline(deadline, today) && state.phases.length > 0 && state.deferredDay === today);
-  const recoveryWaiting = agenda.some(({state,deadline})=>state.phases.length&&pendingRecoveryDeadline(deadline,today)) ||
+  const recoveryWaiting = agenda.some(({state,deadline,membership})=>membership.verified&&state.phases.length&&pendingRecoveryDeadline(deadline,today)) ||
     candidates.some(({ deadline }) => pendingRecoveryDeadline(deadline, today));
   return { due, manual, carryover, recommendations, next, reviewTomorrow, deferred, recoveryWaiting };
 }

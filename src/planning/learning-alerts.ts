@@ -1,4 +1,5 @@
-import {automaticDeadline,type EventCalendar} from './events';
+import type {EventCalendar} from './events';
+import {cycleNotice,taskStudyCycle} from './study-cycle';
 import {ganttLag} from './gantt-lag';
 import {validDay,type PlanningTask} from './model';
 import type {LearningSchedule} from './schedule';
@@ -14,13 +15,13 @@ export function taskDeadline(task:PlanningTask,plan:LearningSchedule|null,calend
  if(day&&day===item?.deadline)return result(day,source('採用済み計画の課題別締切'),'task');
  const explicit=calendar.deadlines.find(d=>d.unit===task.unit&&d.confirmed);
  if(day&&explicit?.day===day)return result(day,source(task.unit+'の正式完了期限：'+explicit.source),'round');
- const automatic=automaticDeadline(task.unit,calendar);
- if(day&&day===automatic.day)return result(day,source(automatic.basis),'round');
+ const membership=taskStudyCycle(task,item,calendar),cycle=membership.cycle;
+ if(day&&day===cycle?.end)return result(day,source(cycle.basis),'round');
  if(day)return result(day,source('採用済み計画の回別締切'),'round');
  const manual=task.planning?.wbs?.endDay||task.planning?.endDay;
  if(manual&&validDay(manual))return result(manual,'手動設定した終了予定日','task');
- if(item?.endDay&&validDay(item.endDay))return result(item.endDay,'採用済み計画の終了予定日','task');
- return {day:automatic.day,confirmed:automatic.confirmed,source:automatic.basis,scope:'round' as const};
+ if(item?.endDay&&validDay(item.endDay))return result(item.endDay,'採用済み計画の終了予定日','task',false);
+ return {day:null,confirmed:false,source:cycleNotice(membership)??'完了期限の根拠未確認',scope:'round' as const};
 }
 export function taskLearningAlert(task:PlanningTask,plan:LearningSchedule|null,calendar:EventCalendar,today:string){
  const deadline=taskDeadline(task,plan,calendar),days=deadline.confirmed&&deadline.day?Math.round((Date.parse(deadline.day)-Date.parse(today))/86400000):null;

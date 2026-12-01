@@ -8,7 +8,9 @@ import {emptyPlan} from './model';
 import {prepareScheduleFile} from './import-file';
 
 const binding='a'.repeat(64),today='2026-11-12',now=Date.parse(today+'T04:00:00Z');
-const live=(task=scheduleTask,updatedAt=now-2000,createdAt=now-3000):SyncTask=>({task,createdAt,updatedAt});
+const live=(task=scheduleTask,updatedAt=now-2000,createdAt=now-3000):SyncTask=>({
+ task:task.unit==='第11回'?{...task,planning:{...emptyPlan(),deadline:today,...task.planning}}:task,createdAt,updatedAt,
+});
 function fixture(){
  const candidate=scheduleFixture();
  Object.assign(candidate,{accountBinding:binding,revision:9,baseVersion:null});

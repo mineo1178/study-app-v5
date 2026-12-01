@@ -25,7 +25,7 @@ const project=(tasks:PlanningTask[],items:ScheduleItem[],confirmed:Record<string
  return tutorGantt(tasks,plan,today,projection,calendar,confirmed,attempts);
 };
 
-it('keeps an original WBS beyond both the ordinary deadline and the 42-day capacity calculation',()=>{
+it('preserves a conflicting far WBS without labelling it recovery before the deadline',()=>{
  const row=task('far'),start='2027-01-20',end='2027-01-23';
  const wbs=item(row,start,end,[hint('exercise',start),hint('grading','2027-01-21'),
   hint('correction','2027-01-21'),hint('check',end),hint('review',end)]);
@@ -34,9 +34,10 @@ it('keeps an original WBS beyond both the ordinary deadline and the 42-day capac
  const result=byTask.get(row.id)!;
  expect(result.window).toEqual({start,end});
  expect(result.deadline).toBe(deadline);
+ expect(result).toMatchObject({reason:'日程不整合',recovery:false});
  expect(result.steps.map(step=>[step.day,step.phase,step.kind])).toEqual([
-  [start,'exercise','recovery'],['2027-01-21','grading','recovery'],
-  ['2027-01-21','correction','recovery'],[end,'check','recovery'],[end,'review','recovery'],
+  [start,'exercise','wbs'],['2027-01-21','grading','wbs'],
+  ['2027-01-21','correction','wbs'],[end,'check','wbs'],[end,'review','wbs'],
  ]);
  expect(result.steps[2].conditional).toBe(true);
  expect(result.steps.at(-1)?.conditional).toBe(true);
@@ -56,7 +57,7 @@ it('carries split unfinished work in order across confirmed zero and test dates,
  const steps=result.byTask.get(split.id)!.steps;
  expect(steps.filter(step=>step.phase==='exercise').map(step=>step.day)).toEqual(['2026-12-02','2026-12-03']);
  expect(steps.find(step=>step.phase==='grading')?.day).toBe('2026-12-03');
- expect(steps.find(step=>step.phase==='check')).toMatchObject({day:'2026-12-06',kind:'recovery'});
+ expect(steps.find(step=>step.phase==='check')).toMatchObject({day:'2026-12-06',kind:'wbs'});
  expect(result.agenda.get(adopted.id)?.steps[0]).toMatchObject({day:today,phase:'exercise',minutes:10});
  expect(result.byTask.get(adopted.id)?.adopted).toEqual(result.agenda.get(adopted.id)?.steps);
  expect(result.byTask.has(finished.id)).toBe(false);

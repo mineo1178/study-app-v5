@@ -98,7 +98,7 @@ it('uses a future provisional slot and keeps all dates and capacities outside th
  expect(tutorInput({...input,tasks:[input.tasks[0],{...input.tasks[1],task:{...task,planning:emptyPlan()}}]},rounds).fingerprint).not.toBe(evaluation.fingerprint);
 });
 
-it('estimates unknown workloads and preserves expired deadlines and live timers',()=>{
+it('holds unknown cycles, overdue work, and live timers',()=>{
  const missing={...registered,id:'missing',planning:emptyPlan()};
  const overdue={...registered,id:'overdue',planning:{...registered.planning,deadline:'2026-11-11',
   ranges:registered.planning.ranges.map(range=>({...range,id:'overdue-range'}))}};
@@ -107,18 +107,14 @@ it('estimates unknown workloads and preserves expired deadlines and live timers'
  const tasks=[registered,missing,overdue,protectedTask,other].map(task=>({task,createdAt:now-10,updatedAt:now-10}));
  const evaluation=tutorInput({current:null,previous:null,autoRevision:0,tasks,binding,today,observedAt:now,confirmedCapacities:{[today]:0}},rounds);
  expect(Object.fromEntries(evaluation.diagnostics.map(({taskId,reason})=>[taskId,reason]))).toEqual({
-  [registered.id]:'deadline-capacity',missing:'placeable',overdue:'placeable',protected:'protected',other:'other',
+  [registered.id]:'deadline-capacity',missing:'protected',overdue:'overdue',protected:'protected',other:'other',
  });
- expect(evaluation.eligibleTasks).toBe(3);
- const unknown=evaluation.options.find(option=>option.item.taskId===missing.id);
- expect(unknown?.scope).toBeNull();
- expect(unknown?.steps[0]).toMatchObject({phase:'exercise',estimated:true});
+ expect(evaluation.eligibleTasks).toBe(1);
+ expect(evaluation.options.map(option=>option.item.taskId)).toEqual([registered.id]);
  const plan=validateTutorPlan({current:null,previous:null,autoRevision:0,tasks,binding,today,observedAt:now,confirmedCapacities:{[today]:0}},
   evaluation,evaluation.placements,'tutor-sync-v1',1,now)!;
- const recovered=plan.candidate.items.find(item=>item.taskId===overdue.id)!;
- expect(recovered.deadline).toBe('2026-11-11');
- expect(recovered.tutor?.recoveryDeadline).toBe(recovered.deadline);
- expect(recovered.tutor?.steps.every(step=>step.day>today)).toBe(true);
+ expect(plan.candidate.items.some(item=>item.taskId===overdue.id)).toBe(false);
+ expect(evaluation.diagnostics.find(row=>row.taskId===overdue.id)).toMatchObject({recoveryDeadline:'2026-11-11'});
 });
 
 it('keeps a split exercise and every later phase through adoption and fills only the remainder when capacity increases',()=>{
@@ -143,19 +139,19 @@ it('keeps a split exercise and every later phase through adoption and fills only
  expect(final.candidate.items[0].tutor?.remaining).toBeUndefined();
 });
 
-it('recovers after an upcoming test while still honoring separately confirmed future deadlines',()=>{
+it('requires dedicated recovery time even after the upcoming test',()=>{
  const recovery={...registered,planning:{...registered.planning,deadline:'2026-11-11'}};
  const calendar={...DEFAULT_CALENDAR,events:[{...DEFAULT_CALENDAR.events[0],day:'2026-11-13',rounds}]};
  const input={current:null,previous:null,autoRevision:0,binding,today,observedAt:now,calendar,confirmedCapacities:{[today]:0},
   tasks:[{task:recovery,createdAt:now-10,updatedAt:now-10}]};
  const open=tutorInput(input,rounds);
- expect(open.options[0].recoveryDeadline).toBe('2026-11-11');
- expect(open.placements[0].days.every(day=>day>today)).toBe(true);
+ expect(open.options).toEqual([]);
+ expect(open.diagnostics[0]).toMatchObject({reason:'overdue',recoveryDeadline:'2026-11-11'});
  const limited=tutorInput({...input,calendar:{...calendar,deadlines:[{
   ...DEFAULT_CALENDAR.deadlines[0],unit:registered.unit,day:today,
  }]}},rounds);
- expect(limited.placements).toEqual([{task:0,days:[]}]);
- expect(limited.diagnostics[0]).toMatchObject({reason:'overdue',pendingReason:'deadline-capacity',deadline:today});
+ expect(limited.placements).toEqual([]);
+ expect(limited.diagnostics[0]).toMatchObject({reason:'overdue',recoveryDeadline:'2026-11-11'});
 });
 
 it('distinguishes indivisible phases from a shortage of minutes before a confirmed deadline',()=>{
@@ -167,7 +163,7 @@ it('distinguishes indivisible phases from a shortage of minutes before a confirm
   availableMinutes:15,remaining:[{phase:'check',minutes:4}]});
 });
 
-it('keeps all 38 unplaced tasks with their original deadlines and assigns recovery on the next day',()=>{
+it('keeps all 38 unplaced tasks with their original deadlines and waits for recovery time',()=>{
  const tasks=Array.from({length:38},(_,index)=>({
   task:{...registered,id:'pending-'+index,planning:{...registered.planning,ranges:[]}},
   createdAt:now-10,updatedAt:now-10,
@@ -181,14 +177,14 @@ it('keeps all 38 unplaced tasks with their original deadlines and assigns recove
  expect(merged.plan?.items.every(item=>item.deadline===today&&item.tutor?.steps.length===0&&item.tutor.remaining?.length===4)).toBe(true);
  const nextDay='2026-11-13';
  const resumed=tutorInput({...input,current:merged.plan,previous:merged.state,today:nextDay},rounds);
- expect(resumed.options).toHaveLength(38);
- expect(resumed.placements.every(placement=>placement.days.every(day=>day>=nextDay))).toBe(true);
- expect(resumed.placements.some(placement=>placement.days.length>0)).toBe(true);
- expect(resumed.options.every(option=>option.recoveryDeadline===today&&option.item.deadline===today)).toBe(true);
+ expect(resumed.options).toHaveLength(0);
+ expect(resumed.placements).toHaveLength(0);
+ expect(resumed.diagnostics).toHaveLength(38);
+ expect(resumed.diagnostics.every(row=>row.recoveryDeadline===today)).toBe(true);
 });
 
 it('puts an explicitly deferred exercise back in the plan without crediting completion',()=>{
- const task={...registered,planning:{...emptyPlan(),tutorProgress:{deferredAt:now-20}}};
+ const task={...registered,planning:{...emptyPlan(),deadline:'2026-11-14',tutorProgress:{deferredAt:now-20}}};
  const input={current:null,previous:null,autoRevision:0,binding,today,observedAt:now,
   confirmedCapacities:{[today]:90},tasks:[{task,createdAt:now-30,updatedAt:now-10}]};
  const evaluation=tutorInput(input,rounds);

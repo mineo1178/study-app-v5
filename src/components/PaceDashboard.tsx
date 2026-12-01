@@ -1,6 +1,6 @@
 import {adoptedAudit} from '../planning/schedule-layers';
 import type {RecoverySchedule} from '../planning/recovery-schedule';
-import {automaticDeadline,visibleEvents,DEFAULT_CALENDAR,type EventCalendar,type DeadlineChange} from '../planning/events';
+import {visibleEvents,DEFAULT_CALENDAR,type EventCalendar,type DeadlineChange} from '../planning/events';
 import {learningAlerts} from '../planning/learning-alerts';
 import {paceMaker} from '../planning/pace-maker';
 import {dashboardFacts} from '../planning/dashboard';
@@ -14,7 +14,8 @@ export function PaceDashboard({recovery,tasks,plan,today,onSelect,proposal,calen
  const conflicts=[...new Map(tasks.map(t=>[t.id,adoptedAudit(t,plan,calendar)])).values()].filter(a=>a.conflict);
  const next=[...recovery.allocations].filter(a=>a.phase!=='最終確認').sort((a,b)=>a.day.localeCompare(b.day))[0];
  const days=[today,...new Set(recovery.allocations.map(a=>a.day))].filter((d,i,a)=>a.indexOf(d)===i).sort();
- const unitDeadlines=[...new Set(tasks.map(t=>t.unit))].map(unit=>automaticDeadline(unit,calendar,plan?.capacities));
+ const unitDeadlines=[...new Map(alerts.rows.filter(row=>row.deadline.day).map(row=>
+  [row.task.unit+'|'+row.deadline.day,{...row.deadline,unit:row.task.unit}])).values()];
  const nextEvent=visibleEvents(calendar).find(e=>e.day>=today&&e.kind!=='closure'&&(!e.rounds.length||e.rounds.some(unit=>tasks.some(t=>t.unit===unit))));
  const unfinished=unitDeadlines.filter(d=>d.day&&tasks.some(t=>t.unit===d.unit&&t.status!=='completed')),upcoming=unfinished.filter(d=>d.day!>=today).sort((a,b)=>a.day!.localeCompare(b.day!))[0]??unfinished.sort((a,b)=>a.day!.localeCompare(b.day!))[0];
  const overdue=alerts.overdue.length;
@@ -28,7 +29,7 @@ export function PaceDashboard({recovery,tasks,plan,today,onSelect,proposal,calen
   </div>
   <div className="pace-analysis">{[...new Set(conflicts.map(a=>a.unit))].map(unit=><span className="sheet-plan-warning" key={unit}>{unit}：期限後の予定{conflicts.filter(a=>a.unit===unit).length}課題</span>)}<span>赤 {active.formalRed}/{summary.comparisonTotal} ・ 紫 {active.formalPurple}/{summary.comparisonTotal}</span>{summary.missing.length>0&&<small title={summary.missing.join('・')}>不足：{summary.missing.map(reason=>({'範囲・総問題数':'範囲・総数','範囲別実績':'実績','日別数量・同じ範囲の予定':'日別数量','採用済み固定目標':'固定目標'}[reason])).join('・')}</small>}</div>
   <details><summary>学習提案・進捗の詳細</summary>
-   {nextEvent&&<p>次のイベント：{nextEvent.name}（{nextEvent.day}・{nextEvent.rounds.join('・')||'対象回指定なし'}）</p>}{unitDeadlines.map(d=><p key={d.unit}>{d.unit} 自動完了期限：{d.day??'未設定'}{d.day&&!d.confirmed?'（仮案・未採用）':''}。{d.basis}</p>)}{deadlineHistory.map((h,i)=><p key={i}>{h.unit} 自動期限履歴：{h.before.day??'未設定'} → {h.after.day??'未設定'}（{h.changedAt}）</p>)}<p>過去の自動期限は履歴に保持し、現在の正式期限を優先して判定します。進捗未測定だけで学習未実施とは判定しません。自動期限は採用済み計画・手動終了日・固定目標と別で、赤紫の基準を自動変更しません。</p>
+   {nextEvent&&<p>次のイベント：{nextEvent.name}（{nextEvent.day}・{nextEvent.rounds.join('・')||'対象回指定なし'}）</p>}{unitDeadlines.map(d=><p key={d.unit+'|'+d.day}>{d.unit} 自動完了期限：{d.day??'未設定'}{d.day&&!d.confirmed?'（仮案・未採用）':''}。{d.source}</p>)}{deadlineHistory.map((h,i)=><p key={i}>{h.unit} 自動期限履歴：{h.before.day??'未設定'} → {h.after.day??'未設定'}（{h.changedAt}）</p>)}<p>過去の自動期限は履歴に保持し、現在の正式期限を優先して判定します。進捗未測定だけで学習未実施とは判定しません。自動期限は採用済み計画・手動終了日・固定目標と別で、赤紫の基準を自動変更しません。</p>
    <p>線は課題を展開して確認できます。親行は件数ベースの完了率、子課題は実績／手動の管理進捗率です。手動100%だけでは課題完了になりません。</p>
    <p>期限超過 {overdue}件 ／ 進捗遅延 {alerts.delayed.length}件 ／ 進捗比較不可 {alerts.rows.length-alerts.comparable.length}件。手動参考比較 {active.manualReference}件は正式比較と別です。</p>
    <p>{adviceLabel}・計画時間による仮見積。時間を進捗率には換算しません。{proposedDeadline&&'表示期限は提案で、採用済みの期限ではありません。'}</p>

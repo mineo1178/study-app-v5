@@ -30,7 +30,7 @@ export function parseEventCalendar(raw:string):EventCalendar{
   const key=naturalKey(e as StudyEvent);if(ids.has(e.eventId)||natural.has(key))throw Error('イベントIDまたは日付・種別・対象回が重複しています。');ids.add(e.eventId);natural.add(key);
  }
  const rounds=new Set<string>();
- for(const d of p.deadlines){if(!object(d)||!keys(d,['unit','day','source','confirmed','updatedAt'])||!units([d.unit])||!date(d.day)||!text(d.source,600)||d.confirmed!==true||!time(d.updatedAt)||rounds.has(String(d.unit)))throw Error('確認済み完了期限・出典・対象回を指定してください。');rounds.add(String(d.unit));}
+ for(const d of p.deadlines){if(!object(d)||!keys(d,['unit','day','source','confirmed','updatedAt'])||!units([d.unit])||!date(d.day)||!text(d.source,600)||d.confirmed!==true||!time(d.updatedAt)||rounds.has(d.unit+'|'+d.day))throw Error('確認済み完了期限・出典・対象回を指定してください。');rounds.add(d.unit+'|'+d.day);}
  return p as EventCalendar;
 }
 export function visibleEvents(calendar:EventCalendar){return calendar.events.filter(e=>e.confirmed&&!e.cancelled).sort((a,b)=>a.day.localeCompare(b.day)||a.eventId.localeCompare(b.eventId));}
@@ -46,6 +46,7 @@ export function roundStudyTests(unit:string,calendar:EventCalendar){
  return confirmedStudyTests(calendar).filter(e=>e.rounds.includes(unit));
 }
 export function roundStudyStart(unit:string,calendar:EventCalendar){
+ if(studyCycles(calendar).filter(cycle=>cycle.unit===unit).length>1)return null;
  const events=visibleEvents(calendar);
  // Only a confirmed lesson linking the two rounds establishes a transition.
  const lesson=events.find(e=>e.kind==='lesson'&&e.rounds.includes(unit)&&e.nextLessonFor?.length);
@@ -58,6 +59,7 @@ export function roundStudyStart(unit:string,calendar:EventCalendar){
 }
 export function automaticDeadline(unit:string,calendar:EventCalendar,capacities?:Record<string,number>):DeadlineResult;
 export function automaticDeadline(unit:string,calendar:EventCalendar):DeadlineResult{
+ if(studyCycles(calendar).filter(cycle=>cycle.unit===unit).length>1)return{unit,day:null,confirmed:false,basis:'複数の実施時期あり・対象期間を確認'};
  const explicit=calendar.deadlines.find(d=>d.unit===unit&&d.confirmed);
  const events=visibleEvents(calendar),lesson=events.find(e=>e.kind==='lesson'&&e.nextLessonFor?.includes(unit));
  const test=roundStudyTests(unit,calendar)[0],testDay=test?testStudyDeadline(test):null;
@@ -85,7 +87,9 @@ export function prepareEventImport(raw:string,store:EventStore,capacities:Record
  if(old?.content===content)return{store,changes:[] as DeadlineChange[],eventChanges,added:0,changed:0,duplicate:true};
  const events=[...store.calendar.events],deadlines=[...store.calendar.deadlines];let added=0,changed=0;
  for(const event of incoming.events){const index=events.findIndex(e=>e.eventId===event.eventId||naturalKey(e)===naturalKey(event));if(index<0){events.push(event);added++;eventChanges.push({name:event.name,before:null,after:event.cancelled?null:event.day,rounds:event.rounds});}else if(canonical(events[index])!==canonical({...event,eventId:events[index].eventId})){if(Date.parse(event.updatedAt)<Date.parse(events[index].updatedAt))throw Error('イベントの更新日時が既存より古いため停止しました。');eventChanges.push({name:event.name,before:events[index].cancelled?null:events[index].day,after:event.cancelled?null:event.day,rounds:event.rounds});events[index]={...event,eventId:events[index].eventId};changed++;}}
- for(const deadline of incoming.deadlines){const index=deadlines.findIndex(d=>d.unit===deadline.unit);if(index<0)deadlines.push(deadline);else{if(Date.parse(deadline.updatedAt)<Date.parse(deadlines[index].updatedAt))throw Error('完了期限の更新日時が既存より古いため停止しました。');deadlines[index]=deadline;}}
+ for(const deadline of incoming.deadlines){const index=deadlines.findIndex(d=>d.unit===deadline.unit&&
+  (d.day===deadline.day||incoming.deadlines.filter(entry=>entry.unit===deadline.unit).length===1&&
+   Math.abs(Date.parse(d.day)-Date.parse(deadline.day))<=7*86400000));if(index<0)deadlines.push(deadline);else{if(Date.parse(deadline.updatedAt)<Date.parse(deadlines[index].updatedAt))throw Error('完了期限の更新日時が既存より古いため停止しました。');deadlines[index]=deadline;}}
  const calendar=parseEventCalendar(JSON.stringify({...incoming,events,deadlines}));
  const rounds=[...new Set([...deadlines.map(d=>d.unit),...events.flatMap(e=>[...e.rounds,...e.nextLessonFor??[]])])];
  const changes=rounds.flatMap(unit=>{const before=automaticDeadline(unit,store.calendar,capacities),after=automaticDeadline(unit,calendar,capacities);return canonical(before)===canonical(after)?[]:[{unit,before,after,changedAt:now}];});
@@ -93,4 +97,71 @@ export function prepareEventImport(raw:string,store:EventStore,capacities:Record
 }
 export function automaticOverdue(tasks:PlanningTask[],calendar:EventCalendar,history:DeadlineChange[],today:string){
  return [...new Map(tasks.map(t=>[t.id,t])).values()].filter(t=>t.status!=='completed'&&[automaticDeadline(t.unit,calendar),...history.filter(h=>h.unit===t.unit).map(h=>h.before)].some(d=>d.confirmed&&d.day!==null&&d.day<today));
+}
+
+export type StudyCycle={id:string;unit:string;start:string|null;end:string;basis:string;test?:StudyEvent};
+
+const cycleCache=new WeakMap<EventCalendar,StudyCycle[]>();
+export function studyCycles(calendar:EventCalendar){
+ const cached=cycleCache.get(calendar);
+ if(cached)return cached;
+ const events=visibleEvents(calendar),tests=confirmedStudyTests(calendar);
+ const transitions=events.filter(event=>event.kind==='lesson'&&event.nextLessonFor?.length);
+ const units=new Set([...tests.flatMap(event=>event.rounds),...transitions.flatMap(event=>[...event.rounds,...event.nextLessonFor!]),
+  ...calendar.deadlines.filter(entry=>entry.confirmed).map(entry=>entry.unit)]);
+ const cycles:StudyCycle[]=[];
+ for(const unit of units){
+  const ownTests=tests.filter(event=>event.rounds.includes(unit));
+  const explicit=calendar.deadlines.filter(entry=>entry.unit===unit&&entry.confirmed);
+  const entries=transitions.flatMap(event=>{
+   if(!event.rounds.includes(unit))return [];
+   const linked=tests.find(test=>!test.rounds.includes(unit)&&event.nextLessonFor!.some(previous=>test.rounds.includes(previous))&&
+    event.day>=addDays(testStudyDeadline(test),1)&&event.day<=addDays(testStudyDeadline(test),4));
+   const start=weekday(event.day)===5?event.day:linked?addDays(testStudyDeadline(linked),1):null;
+   return start?[{event,start}]:[];
+  });
+  const found:StudyCycle[]=[];
+  for(const [index,{event,start}] of entries.entries()){
+   const before=entries[index+1]?.start??'9999';
+   const inPeriod=(day:string)=>day>=start&&day<before;
+   const test=ownTests.find(entry=>inPeriod(testStudyDeadline(entry)));
+   const next=transitions.find(entry=>entry.day>start&&entry.nextLessonFor?.includes(unit));
+   const bounds=[
+    ...explicit.filter(entry=>inPeriod(entry.day)).map(entry=>({day:entry.day,basis:'明示完了期限：'+entry.source})),
+    ...(test?[{day:testStudyDeadline(test),basis:'確認済みテスト：'+test.source}]:[]),
+    ...(next&&inPeriod(addDays(next.day,-1))?[{day:addDays(next.day,-1),basis:'確認済み次回授業：'+next.source}]:[]),
+   ].sort((a,b)=>a.day.localeCompare(b.day));
+   if(bounds[0])found.push({id:unit+'|'+event.eventId,unit,start,end:bounds[0].day,basis:bounds[0].basis,test});
+  }
+  for(const entry of explicit){
+   if(found.some(c=>c.start&&entry.day>=c.start&&entry.day<=addDays(c.end,7)))continue;
+   const test=ownTests.find(t=>t.day>=entry.day&&t.day<=addDays(entry.day,21));
+   found.push({id:unit+'|'+entry.day,unit,start:null,end:entry.day,basis:'明示完了期限：'+entry.source,test});
+  }
+  for(const event of ownTests){
+   const day=testStudyDeadline(event);
+   if(found.some(c=>c.test?.eventId===event.eventId||c.start&&day>=c.start&&day<=c.end))continue;
+   // A placement test can revisit several earlier units. A transition or a separate confirmed deadline
+   // is needed to distinguish a second cycle for one of those units.
+   if(event.kind==='placement'&&found.length)continue;
+   found.push({id:unit+'|'+event.eventId,unit,start:null,end:day,basis:'確認済みテスト：'+event.source,test:event});
+  }
+  cycles.push(...found);
+ }
+ cycles.sort((a,b)=>(a.start??a.end).localeCompare(b.start??b.end)||a.id.localeCompare(b.id));
+ cycleCache.set(calendar,cycles);
+ return cycles;
+}
+
+export function cycleForEvent(event:StudyEvent,unit:string,calendar:EventCalendar){
+ const cycles=studyCycles(calendar).filter(cycle=>cycle.unit===unit);
+ return cycles.find(cycle=>cycle.test?.eventId===event.eventId||cycle.id===unit+'|'+event.eventId)??
+  cycles.filter(cycle=>cycle.end<event.day&&event.day<=addDays(cycle.end,4)).at(-1)??null;
+}
+
+export function activeStudyCycles(calendar:EventCalendar,today:string){
+ const cycles=studyCycles(calendar);
+ const current=cycles.findLast(cycle=>cycle.start&&cycle.start<=today&&today<=cycle.end)??null;
+ const next=cycles.find(cycle=>cycle.start&&cycle.start>today)??null;
+ return {current,next};
 }
