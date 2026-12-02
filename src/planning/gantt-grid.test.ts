@@ -4,7 +4,7 @@ import {scheduleTask,scheduleFixture} from '../../tests/schedule-fixture';
 import {emptyPlan} from './model';
 import {adoptedDay,previewScheduleRanges} from './schedule-layers';
 describe('expanded factual Gantt grid',()=>{
- it('shows every hierarchy and task initially; collapse is explicit and reversible',()=>{const tasks=[scheduleTask,{...scheduleTask,id:'next',unit:'第12回',subject:'japanese'}],all=ganttRows(tasks,null);expect(all.filter(r=>r.kind==='task').map(r=>r.task?.id)).toEqual(['next','normal']);expect(all.filter(r=>r.kind!=='task')).toHaveLength(4);const folded=ganttRows(tasks,null,new Set(all.filter(r=>r.kind==='unit').map(r=>r.key)));expect(folded).toHaveLength(2);expect(ganttRows(tasks,null)).toHaveLength(all.length);});
+ it('shows every hierarchy and task initially; collapse is explicit and reversible',()=>{const tasks=[scheduleTask,{...scheduleTask,id:'next',unit:'第12回',subject:'japanese'}],all=ganttRows(tasks,null);expect(all.filter(r=>r.kind==='task').map(r=>r.task?.id)).toEqual(['next','normal']);expect(all.filter(r=>r.kind!=='task')).toHaveLength(6);const folded=ganttRows(tasks,null,new Set(all.filter(r=>r.kind==='unit').map(r=>r.key)));expect(folded).toHaveLength(2);expect(ganttRows(tasks,null)).toHaveLength(all.length);});
  it('does not leave scope-only empty rounds after task removal',()=>{const p=scheduleFixture();p.scope.push({unit:'第12回',subjects:['math'],deadline:null});const rows=ganttRows([scheduleTask],p);expect(rows.find(r=>r.label==='第12回')).toBeUndefined();expect(rows.filter(r=>r.kind==='task')).toHaveLength(1);});
  it('joins only adjacent registered dates and never fills a missing date',()=>{expect(contiguousRuns([true,true,false,true,false])).toEqual([{start:0,end:1},{start:3,end:3}]);expect(contiguousRuns([false,false])).toEqual([]);});
  it('does not generate bars or percentages for absent planning',()=>{expect(gridDay([scheduleTask],null,'2026-11-12')).toMatchObject({planned:false,actual:false});expect(gridSummary([scheduleTask],null,'2026-11-12')).toMatchObject({progress:null,end:null,target:null});});
@@ -50,3 +50,33 @@ it('counts task statuses separately from measured work progress',()=>{const task
 it('aggregates completed tasks at100 only when saved work weights exist',()=>{const t={...scheduleTask,status:'completed' as const,planning:{...emptyPlan(),ranges:[{id:'r',label:'範囲',units:10,minutes:20,day:'2026-11-12',done:false,graded:false,corrected:false,actualDay:null,actualSeconds:null}]}};expect(gridSummary([t],null,'2026-11-12').progress).toBe(100);expect(taskCounts([t]).completed).toBe(1);});
 
 it('uses measured adopted ranges with the same minute weights and keeps task counts separate',()=>{const plan=scheduleFixture(),item=plan.items[0],task={...scheduleTask,scheduleActuals:Object.fromEntries(item.ranges.map(r=>[r.id,{label:r.label,units:r.units,done:true,graded:true,corrected:true,actualDay:'2026-11-12',recordedAt:1}]))};expect(gridSummary([task],plan,'2026-11-12').progress).toBe(100);expect(taskCounts([task]).completed).toBe(0);expect(gridSummary([task,{...scheduleTask,id:'unknown'}],plan,'2026-11-12').progress).toBeNull();});
+
+it('keeps registered round totals and exactly one original path with either task filter',()=>{
+ const specs=[['第11回',46,1],['第12回',47,3],['第13回',49,4],['第14回',49,19]] as const;
+ const tasks=specs.flatMap(([unit,total,open])=>Array.from({length:total},(_,i)=>{
+  const title=i%2===0?'確認テストA':'練習問題';
+  const category=i%2===0?'プリント':'予習シリーズ';
+  return {...scheduleTask,unit,id:unit+'-'+i,category,title,materialName:category+' - '+title,
+   status:i<open?'not_started' as const:'completed' as const};
+ }));
+ const priority=['第14回','第15回'],all=ganttRows(tasks,null,undefined,false,priority);
+ const unfinished=ganttRows(tasks,null,undefined,true,priority);
+ for(const [unit,total,open] of specs){
+  for(const rows of [all,unfinished]){
+   const group=rows.find(row=>row.kind==='unit'&&row.label===unit)!;
+   expect(taskCounts(group.tasks)).toMatchObject({total,completed:total-open});
+  }
+  expect(all.filter(row=>row.task?.unit===unit)).toHaveLength(total);
+  expect(unfinished.filter(row=>row.task?.unit===unit)).toHaveLength(open);
+ }
+ expect(all.filter(row=>row.kind==='unit').map(row=>row.label)).toEqual(['第14回','第15回','第13回','第12回','第11回']);
+ expect(all.find(row=>row.kind==='unit'&&row.label==='第15回')?.tasks).toEqual([]);
+ const displayed=all.filter(row=>row.task);
+ expect(displayed.map(row=>row.task!.id).sort()).toEqual(tasks.map(task=>task.id).sort());
+ for(const {task,depth} of displayed){
+  expect(depth).toBe(3);
+  const belonging=all.filter(row=>row.kind==='material'&&row.tasks.some(member=>member.id===task!.id));
+  expect(belonging).toHaveLength(1);
+  expect(JSON.parse(belonging[0].key).slice(1,3)).toEqual([task!.unit,task!.subject]);
+ }
+});

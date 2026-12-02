@@ -2,7 +2,7 @@ import {expect,it} from 'vitest';
 import {tutorInput} from '../scripts/schedule-sync/replan';
 import {scheduleFixture,scheduleTask} from './schedule-fixture';
 import {activeStudyCycles,DEFAULT_CALENDAR,parseEventCalendar,studyCycles,type StudyEvent} from '../src/planning/events';
-import {cycleGanttRows} from '../src/planning/gantt-grid';
+import {ganttRows} from '../src/planning/gantt-grid';
 import {emptyPlan,type PlanningTask} from '../src/planning/model';
 import {oldItem} from '../src/planning/official-schedule';
 import {todayStudyChoices} from '../src/planning/study-pacemaker';
@@ -57,8 +57,10 @@ it('keeps the original 2027 WBS as unverified and protects normal capacity from 
  expect(g.byTask.get(next.id)?.steps.every(step=>step.day>today&&step.kind!=='recovery')).toBe(true);
  expect(projection.base.some(step=>step.taskId===old.id||step.taskId===unknown.id)).toBe(false);
  expect(todayStudyChoices(tasks,plan,today,g).recommendations.some(entry=>entry.task.id===unknown.id)).toBe(false);
- const rows=cycleGanttRows(tasks,plan,g.membership,g.cycles,today,new Set(['past','unknown']),true);
- expect(rows.filter(row=>row.depth===0).map(row=>row.label)).toEqual(['第14回','第15回','過去回の未完了','所属時期未確認']);
+ const rows=ganttRows(tasks,plan,undefined,true,['第14回','第15回']);
+ expect(rows.filter(row=>row.kind==='unit').map(row=>[row.label,row.tasks.map(task=>task.id)])).toEqual([
+  ['第14回',['old','live','unknown']],['第15回',['next']],
+ ]);
  expect({tasks,plan}).toEqual(source);
 });
 it('feeds Windows only the appropriate task IDs and uses a stable fingerprint',()=>{
