@@ -18,6 +18,7 @@ export type TutorEstimate = {
   conditional: boolean;
 };
 export type TutorStep = TutorEstimate & { day: string };
+export const tutorCorrectionMinutes=(wrongCount:number)=>Math.min(90,Math.max(3,wrongCount*2));
 export type TutorWbs = {
   priority: 'P1' | 'P2' | 'P3';
   startDay: string;

@@ -5,7 +5,7 @@ import {bookedScheduleMinutes,displayItem,historyDay,visibleTutorSteps} from './
 import {addDays,type PlanningTask} from './model';
 import type {LearningSchedule,ScheduleItem} from './schedule';
 import {tutorStudyWindow} from './schedule-sync';
-import {tutorWorkflow,type TutorEstimate,type TutorStep} from './tutor-workflow';
+import {tutorCorrectionMinutes,tutorWorkflow,type TutorEstimate,type TutorStep} from './tutor-workflow';
 import {remainingWbsParts,wbsEarliestDay} from './tutor-wbs-days';
 import {workloadEvidence} from './workload';
 
@@ -49,7 +49,7 @@ function taskDraftParts(task:PlanningTask,item:ScheduleItem,all:PlanningTask[],p
   const knownMinutes=phase==='correction'&&count!==null?0:savedMinutes||sum(stageHints);
   const fallback=phase==='exercise'?exerciseReference:phase==='grading'?
    Math.min(15,Math.max(3,Math.ceil((evidence.scope?.units??10)/3))):phase==='correction'?
-   conditional?6:Math.min(90,Math.max(3,(count??0)*2)):phase==='review'?5:4;
+   conditional?6:tutorCorrectionMinutes(count??0):phase==='review'?5:4;
   const same=fixed.filter(step=>step.phase===phase);
   const booked=sum(same);
   if(!knownMinutes&&!fallback&&!booked)return {parts,reason:fallbackReason};

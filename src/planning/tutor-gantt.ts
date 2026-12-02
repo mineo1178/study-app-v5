@@ -2,12 +2,12 @@ import type {CalculationAttempt} from '../daily-calculation';
 import {isCalculationTask} from '../daily-calculation-view';
 import {getJstDay} from '../review/model';
 import {activeStudyCycles,confirmedStudyTests,type EventCalendar} from './events';
-import {boundProposals,displayItem} from './gantt-display';
+import {boundProposals,dayDisplay,displayItem} from './gantt-display';
 import {addDays,validDay,type PlanningTask} from './model';
 import type {LearningSchedule} from './schedule';
 import {tutorAgenda} from './study-pacemaker';
 import {cycleNotice,holdCyclePlanning,taskStudyCycle} from './study-cycle';
-import {tutorWorkflow} from './tutor-workflow';
+import {tutorCorrectionMinutes,tutorPhaseNames,tutorWorkflow} from './tutor-workflow';
 import type {DraftStep,TutorDateProjection} from './tutor-dates';
 import type {TutorPhase,TutorStep,TutorWbs} from './tutor-workflow';
 
@@ -60,8 +60,12 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
   if(holdCyclePlanning(periodStatus,wbs)&&wbs){
    const state=tutorWorkflow(task);
    for(const hint of wbs.hints){
+    if(calculation&&hint.phase!=='exercise'&&hint.phase!=='correction')continue;
     const optionalReview=hint.phase==='review'&&state.phases.includes('check')&&!task.planning?.tutorProgress?.reviewedAt;
     if(!calculation&&!state.phases.includes(hint.phase)&&!optionalReview||adopted.some(step=>step.day===hint.day&&step.phase===hint.phase))continue;
+    if(!calculation&&(hint.phase==='grading'||hint.phase==='check'||hint.phase==='review')&&adopted.some(step=>step.phase===hint.phase))continue;
+    if(!calculation&&hint.phase==='correction'&&state.count!==null&&
+       adopted.filter(step=>step.phase==='correction').reduce((sum,step)=>sum+step.minutes,0)>=tutorCorrectionMinutes(state.count))continue;
     if(calculation&&calculationActuals.get(task.id)?.some(entry=>entry.date===hint.day&&(entry.phase===hint.phase||entry.score===7)))continue;
     steps.push({taskId:task.id,day:hint.day,phase:hint.phase,minutes:hint.minutes,estimated:true,
      conditional:optionalReview||hint.phase==='correction'&&(calculation||state.count===null),kind:'wbs',additionalMinutes:0,
@@ -126,12 +130,48 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
 
 export type TutorGantt=ReturnType<typeof tutorGantt>;
 
-export function ganttPlanSummary(rows:Iterable<GanttPlanRow>){
- return [...rows].reduce((total,row)=>({
-  wbs:total.wbs+Number(!!row.wbs&&!!row.tutorPeriod),
-  datedSteps:total.datedSteps+row.adopted.length+row.steps.length,
-  booked:total.booked+Number(!!row.fixedPeriod),
-  unplaced:total.unplaced+Number(row.unplacedMinutes>0||row.unverifiedPlacement),
-  missing:total.missing+Number(!row.window),
- }),{wbs:0,datedSteps:0,booked:0,unplaced:0,missing:0});
+type FormalWork={label:string;minutes:number|null;conditional?:boolean;phase?:TutorPhase};
+type DayWork={formal:FormalWork[];draft:DraftStep[]};
+const legacyPhase={first_and_marking:'演習・採点',correction:'解き直し',final_check:'理解確認'} as const;
+
+// The same task/day index feeds the task markers, every ancestor count and the day details.
+export function ganttDayWork(timeline:TutorGantt,plan:LearningSchedule|null){
+ return new Map([...timeline.byTask].map(([id,row])=>{
+  const item=displayItem(row.task,plan);
+  const days=sortDays([...row.adopted.map(step=>step.day),...row.steps.map(step=>step.day),
+   ...item.ranges.map(range=>range.day),...item.stages?.map(stage=>stage.day)??[],
+   ...boundProposals(row.task,plan).filter(({record})=>record.selected).map(({record})=>record.adoptedDay)]);
+  const byDay=new Map<string,DayWork>();
+  for(const day of days){
+   const adopted=row.adopted.filter(step=>step.day===day);
+   const {ranges,stages,adopted:recommendations}=dayDisplay(row.task,item,plan,day);
+   const formal:FormalWork[]=adopted.map(step=>({
+    label:tutorPhaseNames[step.phase],minutes:step.minutes,conditional:step.conditional,phase:step.phase,
+   }));
+   formal.push(...(stages.length?stages.filter(stage=>!adopted.some(({phase})=>
+    stage.phase==='first_and_marking'?phase==='exercise'||phase==='grading':
+    phase===(stage.phase==='final_check'?'check':stage.phase)))
+    .map(stage=>({label:legacyPhase[stage.phase],minutes:stage.minutes,conditional:stage.conditional})):
+    ranges.map(range=>({label:range.label,minutes:range.minutes}))));
+   if(!formal.length)formal.push(...recommendations.map(({proposal})=>({
+    label:'採用した家庭推奨',minutes:proposal.estimatedWorkSeconds===null?null:proposal.estimatedWorkSeconds/60,
+   })));
+   const draft=row.steps.filter(step=>step.day===day);
+   if(formal.length||draft.length)byDay.set(day,{formal,draft});
+  }
+  return [id,byDay] as const;
+ }));
+}
+
+export function ganttPlanSummary(timeline:TutorGantt,work:ReturnType<typeof ganttDayWork>){
+ return [...timeline.byTask.values()].reduce((total,row)=>{
+  const days=[...work.get(row.task.id)?.values()??[]];
+  return {
+   wbs:total.wbs+Number(!!row.wbs&&!!row.tutorPeriod),
+   datedSteps:total.datedSteps+days.reduce((sum,day)=>sum+day.formal.length+day.draft.length,0),
+   booked:total.booked+Number(days.some(day=>day.formal.length>0)),
+   unplaced:total.unplaced+Number(row.unplacedMinutes>0||row.unverifiedPlacement),
+   missing:total.missing+Number(!row.window),
+  };
+ },{wbs:0,datedSteps:0,booked:0,unplaced:0,missing:0});
 }

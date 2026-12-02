@@ -7,7 +7,7 @@ import {emptyPlan,type PlanningTask} from './model';
 import {oldItem} from './official-schedule';
 import type {ScheduleItem} from './schedule';
 import {projectTutorDates} from './tutor-dates';
-import {ganttPlanSummary,tutorGantt} from './tutor-gantt';
+import {ganttDayWork,ganttPlanSummary,tutorGantt} from './tutor-gantt';
 import type {TutorPhase,TutorWbs} from './tutor-workflow';
 
 const today='2026-11-30',deadline='2026-12-03',exam='2026-12-05';
@@ -30,8 +30,8 @@ it('preserves a conflicting far WBS without labelling it recovery before the dea
  const wbs=item(row,start,end,[hint('exercise',start),hint('grading','2027-01-21'),
   hint('correction','2027-01-21'),hint('check',end),hint('review',end)]);
  const source=structuredClone({row,wbs});
- const {byTask}=project([row],[wbs]);
- const result=byTask.get(row.id)!;
+ const timeline=project([row],[wbs]);
+ const result=timeline.byTask.get(row.id)!;
  expect(result.window).toEqual({start,end});
  expect(result.deadline).toBe(deadline);
  expect(result).toMatchObject({reason:'日程不整合',recovery:false});
@@ -42,7 +42,7 @@ it('preserves a conflicting far WBS without labelling it recovery before the dea
  expect(result.steps[2].conditional).toBe(true);
  expect(result.steps.at(-1)?.conditional).toBe(true);
  expect(result.steps.some(step=>step.day==='2027-01-22')).toBe(false);
- expect(ganttPlanSummary(byTask.values())).toMatchObject({wbs:1,datedSteps:5,booked:0,missing:0});
+ expect(ganttPlanSummary(timeline,ganttDayWork(timeline,null))).toMatchObject({wbs:1,datedSteps:5,booked:0,missing:0});
  expect({row,wbs}).toEqual(source);
 });
 
@@ -102,4 +102,42 @@ it('keeps saved daily redo attempts distinct from first attempts and suppresses 
  const result=project([calc],[item(calc,'2026-11-29',today,[hint('exercise','2026-11-29'),hint('correction','2026-11-29')],true)],{},[redo]);
  expect(result.calculationActuals.get(calc.id)).toEqual([{date:today,phase:'correction',seconds:60,score:7}]);
  expect(result.byTask.get(calc.id)?.steps).toEqual([]);
+});
+
+it('uses only genuine dated work in the shared task and group index, even with a remote WBS on the same task',()=>{
+ const at=Date.parse(today+'T08:00:00+09:00');
+ const graded=task('graded',{status:'in_progress',planning:{...emptyPlan(),deadline,tutorProgress:{
+  exerciseAt:at,assessment:{at,count:1,questions:['1']},
+ }}});
+ const row=item(graded,'2027-01-14','2027-01-17',[
+  hint('exercise','2027-01-14'),hint('grading','2027-01-14'),
+  hint('correction','2027-01-15'),hint('check','2027-01-17'),
+ ]);
+ row.tutor!.steps=[{phase:'correction',day:today,minutes:3,conditional:false,estimated:true}];
+ const valid=task('split'),completed=task('completed',{status:'completed'});
+ const split=item(valid,today,deadline,[]);
+ split.tutor!.steps=[12,14].map(minutes=>({phase:'exercise',day:'2026-12-02',minutes,conditional:false,estimated:true}));
+ const items=[row,split,item(completed,today,deadline,[hint('exercise',today)])];
+ const plan={...scheduleFixture(),items,calendar};
+ const all=[graded,valid,completed],gantt=project(all,items);
+ const work=ganttDayWork(gantt,plan);
+ expect(work.get(graded.id)?.get(today)).toMatchObject({formal:[{phase:'correction',minutes:3}],draft:[]});
+ expect(work.get(graded.id)?.has('2027-01-15')).toBe(false);
+ expect(work.get(graded.id)?.has('2027-01-16')).toBe(false);
+ expect(work.get(graded.id)?.get('2027-01-17')?.draft).toMatchObject([{phase:'check'}]);
+ expect(work.get(valid.id)?.get('2026-12-02')?.formal).toMatchObject([{minutes:12},{minutes:14}]);
+ expect(work.has(completed.id)).toBe(false);
+ const collapsed=ganttRows(all,plan,new Set([JSON.stringify(['unit','第14回'])]),true);
+ const expanded=ganttRows(all,plan,undefined,true);
+ const count=(rows:typeof collapsed)=>rows.flatMap(row=>row.tasks).reduce((n,t)=>n+(work.get(t.id)?.get(today)?.formal.length??0),0);
+ expect(count(collapsed.filter(row=>row.kind==='unit'))).toBe(count(expanded.filter(row=>row.kind==='task')));
+});
+
+it('keeps unverified calculation references limited to first attempts and corrections',()=>{
+ const calc=task('calc',{category:'計算',planning:emptyPlan()});
+ const start='2026-12-08',end='2026-12-10';
+ const saved=item(calc,start,end,[hint('exercise',start),hint('grading',start),hint('correction',end),hint('check',end)],true);
+ const result=project([calc],[saved]);
+ expect(result.membership.get(calc.id)?.verified).toBe(false);
+ expect(result.byTask.get(calc.id)?.steps.map(step=>[step.day,step.phase])).toEqual([[start,'exercise'],[end,'correction']]);
 });

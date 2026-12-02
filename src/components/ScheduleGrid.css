@@ -149,4 +149,15 @@
 .sheet-run.sheet-tutor{background:#3977c5;color:#fff}
 .sheet-run.sheet-tutor-draft{top:23px;border:1px solid #9dbbe2!important}
 .sheet-run.sheet-tutor-draft.is-recovery{border-style:dashed!important}
+.sheet-name.has-outside-work{flex-wrap:wrap;align-content:center;gap:0}
+.sheet-gantt .sheet-name.has-outside-work .sheet-group-name{min-height:28px}
+.sheet-gantt .sheet-name .sheet-group-outside{font-size:10px;color:#224b88;text-decoration:underline;min-height:16px;white-space:nowrap}
+.sheet-timeline[data-has-date-deadline] .sheet-deadline-marker{top:auto;bottom:0;line-height:9px}
+.sheet-timeline[data-has-date-deadline] .sheet-run.sheet-actual{height:6px}
+.sheet-day-dialog{width:min(440px,calc(100vw - 24px));max-height:80dvh;margin:auto;padding:12px;border:1px solid #bac9dd;border-radius:8px;color:#26344a;background:#fff}
+.sheet-day-dialog::backdrop{background:#12213d55}
+.sheet-day-dialog header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.sheet-day-dialog li{display:grid;gap:4px;padding:8px 0;border-top:1px solid #dce3ed;overflow-wrap:anywhere}
+.sheet-day-dialog button{border:1px solid #9dbbe2;border-radius:4px;min-height:36px;padding:4px 8px;text-align:left}
+.sheet-day-formal{background:#3977c5;color:#fff}.sheet-day-draft{background:#eaf3ff;color:#183b68}
 @media(max-width:650px){.sheet-scroll{min-height:222px}}
