@@ -80,3 +80,37 @@ it('keeps registered round totals and exactly one original path with either task
   expect(JSON.parse(belonging[0].key).slice(1,3)).toEqual([task!.unit,task!.subject]);
  }
 });
+
+it('keeps completed subject and material headings when only unfinished tasks are shown',()=>{
+ const build=(unit:string,subject:string,count:number,finished:number)=>Array.from({length:count},(_,i)=>{
+  const category=i%2?'予習シリーズ':'演習問題集',title='課題'+(i+1);
+  return {...scheduleTask,id:[unit,subject,i].join('-'),unit,subject,category,title,materialName:category+' - '+title,
+   status:i<finished?'completed' as const:'not_started' as const};
+ });
+ const tasks=[
+  ...build('第14回','japanese',8,8),...build('第14回','math',19,10),
+  ...build('第14回','science',11,5),...build('第14回','social',11,7),
+  ...build('第13回','math',19,19),...build('第13回','japanese',8,7),
+  ...build('第13回','science',11,10),...build('第13回','social',11,9),
+ ];
+ const open=ganttRows(tasks,null,undefined,true,['第14回','第15回']);
+ const all=ganttRows(tasks,null,undefined,false,['第14回','第15回']);
+ const groups=(rows:typeof all)=>rows.filter(row=>row.kind!=='task').map(row=>row.key);
+ expect(groups(open)).toEqual(groups(all));
+ for(const [unit,subject,count] of [['第14回','japanese',8],['第13回','math',19]] as const){
+  const row=open.find(row=>row.kind==='subject'&&row.label===subject&&row.tasks[0].unit===unit)!;
+  expect(taskCounts(row.tasks)).toMatchObject({total:count,completed:count});
+  expect(open.filter(row=>row.kind==='material'&&row.tasks[0].unit===unit&&row.tasks[0].subject===subject)).toHaveLength(2);
+  expect(open.filter(row=>row.task?.unit===unit&&row.task.subject===subject)).toHaveLength(0);
+  expect(all.filter(row=>row.task?.unit===unit&&row.task.subject===subject)).toHaveLength(count);
+ }
+ for(const rows of [open,all]){
+  expect(rows.filter(row=>row.kind==='subject'&&row.tasks[0].unit==='第14回')).toHaveLength(4);
+  expect(rows.filter(row=>row.kind==='subject'&&row.tasks[0].unit==='第13回')).toHaveLength(4);
+  expect(taskCounts(rows.find(row=>row.kind==='unit'&&row.label==='第14回')!.tasks)).toMatchObject({total:49,completed:30});
+  expect(rows.find(row=>row.kind==='unit'&&row.label==='第15回')?.tasks).toHaveLength(0);
+  const ids=rows.flatMap(row=>row.task?[row.task.id]:[]);
+  expect(new Set(ids).size).toBe(ids.length);
+ }
+ expect(open.filter(row=>row.task?.unit==='第14回')).toHaveLength(19);
+});
