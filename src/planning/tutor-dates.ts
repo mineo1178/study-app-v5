@@ -121,7 +121,7 @@ export function projectTutorDates(tasks:PlanningTask[],plan:LearningSchedule|nul
   const taskBooked=bookedScheduleMinutes([task],liveItem?[liveItem]:[])[today]??0;
   usedToday+=Math.max(0,timeToday-taskBooked);
   if(task.status==='completed')continue;
-  const {fixed:deadlines,deadline,recoveryDeadline,startDay,membership}=tutorStudyWindow(task,plan,adoptedItem,today,calendar);
+  const {fixed:deadlines,deadline,recoveryDeadline,startDay,membership}=tutorStudyWindow(task,plan,adoptedItem,today,calendar,item.tutor?.wbs);
   const fixed=visibleTutorSteps(task,item).filter(step=>step.day>=today).sort((a,b)=>byDay(a.day,b.day));
   const manual=item.ranges.some(range=>range.day&&range.day>=today)||!!item.stages?.some(step=>step.day>=today)||
    !!task.planning?.ranges.some(range=>range.day&&range.day>=today);

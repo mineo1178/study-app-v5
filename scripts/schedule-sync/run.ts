@@ -146,7 +146,7 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
     const auditId=result.plan.planId+'--r'+result.plan.revision+'-'+now;
     const before={at:new Date(now).toISOString(),pointer:pointer??null,taskHashes:taskHashes()};
     await writeJsonAtomic(resolve(stateDir,auditId+'.before.json'),before);
-    fence.taskDigests=new Map(result.plan.items.map(i=>[i.taskId,canonical(rawTasks.get(i.taskId))]));
+    fence.taskDigests=new Map([...result.plan.items,...result.wbsChanged].map(i=>[i.taskId,canonical(rawTasks.get(i.taskId))]));
     try{await importSchedule(db,family,owner,result.plan,fence);}
     catch(error){
      const details=error instanceof Error?error.message.replace(/[\r\n]+/g,' ').replace(/[A-Za-z0-9_-]{70,}/g,'[ID]').slice(0,220):'';

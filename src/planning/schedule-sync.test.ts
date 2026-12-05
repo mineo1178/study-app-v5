@@ -6,10 +6,70 @@ import type {SyncTask} from './schedule-sync';
 import {AUTO_SCHEDULE_ID} from './schedule-sync-state';
 import {emptyPlan} from './model';
 import {prepareScheduleFile} from './import-file';
+import {oldItem} from './official-schedule';
+import {displayItem,bookedScheduleMinutes} from './gantt-display';
+import {canonical,parseSchedule,scheduleMergeErrors} from './schedule';
 
 const binding='a'.repeat(64),today='2026-11-12',now=Date.parse(today+'T04:00:00Z');
 const live=(task=scheduleTask,updatedAt=now-2000,createdAt=now-3000):SyncTask=>({
  task:task.unit==='第11回'?{...task,planning:{...emptyPlan(),deadline:today,...task.planning}}:task,createdAt,updatedAt,
+});
+
+describe('independent tutor WBS',()=>{
+ const record=(id:string,unit='第11回')=>{
+  const task={...scheduleTask,id,unit};
+  const wbs={...oldItem(task),tutor:{scope:null,steps:[],remaining:[
+   {phase:'exercise' as const,minutes:12,estimated:true,conditional:false},
+  ],wbs:{priority:'P1' as const,startDay:today,targetDay:today,hints:[]}}};
+  return {task,wbs};
+ };
+ it('preserves protected formal work and counts WBS across another round independently of the 100 formal rows',()=>{
+  const {input}=fixture(),current=scheduleFixture(),allocated={...current.items[0]};
+  current.planId=AUTO_SCHEDULE_ID;
+  const rows=Array.from({length:239},(_,i)=>record('task-'+i,i>=191?'第16回':'第11回'));
+  current.items=[allocated,...rows.slice(0,99).map(r=>r.wbs)];
+  const book=rows.map(r=>r.wbs);
+  const oldVersion=current.planId+'--r'+current.revision;
+  const scope=[...input.candidate.scope,{unit:'第16回',subjects:['math' as const],deadline:null}];
+  const candidate=parseSchedule(JSON.stringify({...input.candidate,items:[],wbsItems:book,scope,baseVersion:oldVersion}));
+  const args={...input,current,candidate,tasks:[...input.tasks,...rows.map(r=>live(r.task))],
+   targetRounds:['第11回','第16回'],source:{...input.source,baseVersion:oldVersion}};
+  const result=mergeTutorSchedule(args),next=result.plan!;
+  expect(next.items).toEqual([allocated]);
+  expect(next.wbsItems).toHaveLength(239);
+  expect(result.detached).toHaveLength(99);
+  expect(displayItem(rows.at(-1)!.task,next).tutor?.steps).toEqual([]);
+  expect(bookedScheduleMinutes(args.tasks.map(x=>x.task),next.items)).toEqual(bookedScheduleMinutes(args.tasks.map(x=>x.task),current.items));
+  expect(scheduleMergeErrors(next,args.tasks.map(x=>x.task),current,binding)).toEqual([]);
+  const replay=mergeTutorSchedule({...args,current:next,previous:result.state});
+  expect(replay.plan).toBeNull();
+  expect(replay.state).toEqual(result.state);
+  expect(canonical(parseSchedule(JSON.stringify(current)))).toBe(canonical(current));
+ });
+ it('keeps a running task in WBS without assigning it date slots or touching its progress',()=>{
+  const {input}=fixture(),{task,wbs}=record('running');
+  const result=mergeTutorSchedule({...input,tasks:[live({...task,isRunning:true})],
+   candidate:{...input.candidate,items:[],wbsItems:[wbs]}});
+  expect(result.plan?.items).toEqual([]);
+  expect(result.plan?.wbsItems).toEqual([wbs]);
+  expect(result.state.unplaced).toBe(1);
+ });
+ it('rejects an official range disguised as a WBS and a stale task snapshot',()=>{
+  const {input}=fixture(),{task,wbs}=record('stale');
+  const candidate={...input.candidate,items:[],wbsItems:[wbs]};
+  expect(()=>parseSchedule(JSON.stringify({...candidate,wbsItems:[{...wbs,deadline:today}]}))).toThrow('WBS');
+  expect(()=>mergeTutorSchedule({...input,candidate,tasks:[live(task,now)]})).toThrow('取得時点');
+ });
+ it('releases a finished tutor phase in the capacity calculation while retaining its published date',()=>{
+  const {task,wbs}=record('finished-exercise');
+  const formal={...wbs,tutor:{...wbs.tutor,steps:[
+   {day:today,phase:'exercise' as const,minutes:10,conditional:false,estimated:true},
+   {day:today,phase:'grading' as const,minutes:3,conditional:false,estimated:true},
+  ]}};
+  const actual={...task,planning:{...emptyPlan(),tutorProgress:{exerciseAt:now-1000}}};
+  expect(bookedScheduleMinutes([actual],[formal])).toEqual({[today]:3});
+  expect(formal.tutor.steps).toHaveLength(2);
+ });
 });
 function fixture(){
  const candidate=scheduleFixture();

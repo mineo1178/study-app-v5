@@ -10,7 +10,7 @@ import { SUBJECTS, type Subject } from '../review/model';
 export type ScheduleRange = { id: string; label: string; units: number; minutes: number; day: string | null };
 export type ScheduleStage={phase:'first_and_marking'|'correction'|'final_check';day:string;minutes:number;conditional:boolean};
 export type ScheduleItem = { tutor?:TutorPlan; questionPlan?:QuestionPlan;questionGoalCandidate?:QuestionPlan; stages?:ScheduleStage[]; taskId: string; unit: string; subject: Subject; category: string; materialName: string; materialId: string; title: string; endDay: string | null; deadline: string | null; ranges: ScheduleRange[]; dailyWork: Record<string,{units:number;minutes:number}>; baseline: { basisStatus?:'unmeasured'|'measured_work'; id:string; targetDay:string|null; daily:Record<string,number>; evidence:{provisional:boolean;historyCount:number;estimatedMinutes:number|null;method:string;conditions:string[];manualAdjustmentMinutes:number|null;historyRefs?:string[]} } };
-export type LearningSchedule = { calendar?:EventCalendar; sync?:ScheduleSyncProvenance; baseVersion?:string|null; proposalImport?:ProposalImport; schemaVersion:'learning-schedule/1'; planId:string; revision:number; generatedAt:string; accountBinding:string|null; provisional:boolean; notes:string[]; gaps:string[]; scope:{unit:string;subjects:Subject[];deadline:string|null}[]; capacities:Record<string,number>; confirmedCapacityDays?:string[]; items:ScheduleItem[] };
+export type LearningSchedule = { calendar?:EventCalendar; sync?:ScheduleSyncProvenance; baseVersion?:string|null; proposalImport?:ProposalImport; schemaVersion:'learning-schedule/1'; planId:string; revision:number; generatedAt:string; accountBinding:string|null; provisional:boolean; notes:string[]; gaps:string[]; scope:{unit:string;subjects:Subject[];deadline:string|null}[]; capacities:Record<string,number>; confirmedCapacityDays?:string[]; items:ScheduleItem[]; wbsItems?:ScheduleItem[] };
 export type ScheduleActual = { done:boolean; graded:boolean; corrected:boolean; actualDay:string|null; recordedAt:number; label:string; units:number };
 const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const text=(v:unknown,max=200):v is string=>typeof v==='string'&&!!v.trim()&&v.length<=max;
@@ -22,22 +22,39 @@ const keys=(v:Record<string,unknown>,allowed:string[])=>Object.keys(v).every(k=>
 export const canonical=(value:unknown):string=>JSON.stringify(value,(_k,v)=>obj(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))):v);
 export const materialKey=(task:PlanningTask)=>task.planning?.material?.materialId??'legacy-'+task.id;
 export const MAX_SCHEDULE_BYTES=500000;
+export function isWbsOnlyItem(item:ScheduleItem){
+ return !!item.tutor?.wbs&&!item.tutor.steps.length&&!item.stages?.length&&
+  !item.ranges.length&&!Object.keys(item.dailyWork).length&&!item.endDay&&!item.deadline&&
+  !item.questionPlan&&!item.questionGoalCandidate&&item.baseline.id==='unset'&&item.baseline.targetDay===null;
+}
+
+export function matchesScheduleTask(item:ScheduleItem,task:PlanningTask){
+ return item.taskId===task.id&&item.unit===task.unit&&item.subject===task.subject&&item.category===task.category&&
+  item.materialName===task.materialName&&item.materialId===materialKey(task)&&item.title===task.title;
+}
+
+export function registeredWbs(task:PlanningTask,plan:LearningSchedule|null){
+ const row=plan?.wbsItems?.find(item=>item.taskId===task.id);
+ return row&&matchesScheduleTask(row,task)?row:undefined;
+}
+
 export function parseSchedule(raw:string):LearningSchedule {
  if(new TextEncoder().encode(raw).length>MAX_SCHEDULE_BYTES)throw new Error('計画ファイルは500KBまでです。');
  let p:unknown;try{p=JSON.parse(raw);}catch{throw new Error('計画JSONの構文を確認してください。');}
- if(!obj(p)||!keys(p,['schemaVersion','planId','revision','generatedAt','accountBinding','provisional','notes','gaps','scope','capacities','confirmedCapacityDays','items','proposalImport','baseVersion','sync','calendar'])||p.schemaVersion!=='learning-schedule/1'||!scheduleId(p.planId)||!Number.isSafeInteger(p.revision)||Number(p.revision)<1||Number(p.revision)>1000000||!text(p.generatedAt,40)||!Number.isFinite(Date.parse(p.generatedAt))||(p.accountBinding!==null&&!(typeof p.accountBinding==='string'&&/^[a-f0-9]{64}$/.test(p.accountBinding)))||typeof p.provisional!=='boolean'||!strings(p.notes)||!strings(p.gaps)||!Array.isArray(p.scope)||!p.scope.length||p.scope.length>20||!obj(p.capacities)||Object.keys(p.capacities).length>366||!Array.isArray(p.items)||p.items.length>100)throw new Error('schemaVersion・planId・revision・対象・学習可能時間を確認してください。');
+ if(!obj(p)||!keys(p,['schemaVersion','planId','revision','generatedAt','accountBinding','provisional','notes','gaps','scope','capacities','confirmedCapacityDays','items','wbsItems','proposalImport','baseVersion','sync','calendar'])||p.schemaVersion!=='learning-schedule/1'||!scheduleId(p.planId)||!Number.isSafeInteger(p.revision)||Number(p.revision)<1||Number(p.revision)>1000000||!text(p.generatedAt,40)||!Number.isFinite(Date.parse(p.generatedAt))||(p.accountBinding!==null&&!(typeof p.accountBinding==='string'&&/^[a-f0-9]{64}$/.test(p.accountBinding)))||typeof p.provisional!=='boolean'||!strings(p.notes)||!strings(p.gaps)||!Array.isArray(p.scope)||!p.scope.length||p.scope.length>20||!obj(p.capacities)||Object.keys(p.capacities).length>366||!Array.isArray(p.items)||p.items.length>100||(p.wbsItems!==undefined&&!Array.isArray(p.wbsItems)))throw new Error('schemaVersion・planId・revision・対象・学習可能時間を確認してください。');
  if(p.sync!==undefined&&!isSyncProvenance(p.sync))throw Error('同期元と適用根拠を確認してください。');
  if(p.calendar!==undefined)parseEventCalendar(JSON.stringify(p.calendar));
  if(p.scope.some(s=>!obj(s)||!keys(s,['unit','subjects','deadline'])||!text(s.unit,100)||!Array.isArray(s.subjects)||!s.subjects.length||s.subjects.some(v=>typeof v!=='string'||!Object.hasOwn(SUBJECTS,v))||!day(s.deadline)))throw new Error('対象の回・教科・締切の形式が不正です。');
  if(Object.entries(p.capacities).some(([d,m])=>!validDay(d)||!Number.isInteger(m)||!num(m,0,1440)))throw new Error('学習可能時間は日付ごとの0〜1440分で指定してください。');
- if(!p.items.length&&!p.proposalImport&&!p.calendar&&!Object.keys(p.capacities).length)throw new Error('課題または訂正する学習可能時間を指定してください。');
+ if(!p.items.length&&!p.wbsItems?.length&&!p.proposalImport&&!p.calendar&&!Object.keys(p.capacities).length)throw new Error('課題または訂正する学習可能時間を指定してください。');
  const capacities=p.capacities;
  if(p.confirmedCapacityDays!==undefined&&(!Array.isArray(p.confirmedCapacityDays)||new Set(p.confirmedCapacityDays).size!==p.confirmedCapacityDays.length||
     p.confirmedCapacityDays.some(d=>typeof d!=='string'||!Object.hasOwn(capacities,d))))throw new Error('確定学習枠の日付を確認してください。');
  if(p.proposalImport!==undefined){parseProposalImport(p.proposalImport);if(!(p.baseVersion===null||typeof p.baseVersion==='string'&&p.baseVersion.length<=220))throw new Error('照合元の採用revisionを確認してください。');}
- const taskIds=new Set<string>(),rangeIds=new Set<string>();
- for(const [index,item]of p.items.entries()){
-  const where='課題'+(index+1)+'：';
+ const taskIds=new Set<string>(),wbsIds=new Set<string>(),rangeIds=new Set<string>();
+ for(const [index,item]of [...p.items,...(p.wbsItems??[])].entries()){
+  const wbsOnly=index>=p.items.length;
+  const where=(wbsOnly?'WBS課題'+(index-p.items.length+1):'課題'+(index+1))+'：';
   if(!obj(item)||!keys(item,['taskId','unit','subject','category','materialName','materialId','title','endDay','deadline','ranges','dailyWork','baseline','stages','questionPlan','questionGoalCandidate','tutor'])||!text(item.taskId,200)||item.taskId.includes('/')||![item.unit,item.category,item.materialName,item.materialId,item.title].every(v=>text(v,200))||typeof item.subject!=='string'||!Object.hasOwn(SUBJECTS,item.subject)||!day(item.endDay)||!day(item.deadline)||!Array.isArray(item.ranges)||item.ranges.length>30||!obj(item.dailyWork)||!obj(item.baseline))throw new Error(where+'taskId・教材・日付・範囲を確認してください。');
   if(item.questionPlan!==undefined)validateQuestionPlan(item.questionPlan as QuestionPlan);if(item.questionGoalCandidate!==undefined)validateQuestionPlan(item.questionGoalCandidate as QuestionPlan);
   if(item.stages!==undefined&&(!Array.isArray(item.stages)||item.stages.length>30||item.stages.some(s=>!obj(s)||!keys(s,['phase','day','minutes','conditional'])||!['first_and_marking','correction','final_check'].includes(String(s.phase))||typeof s.day!=='string'||!validDay(s.day)||!num(s.minutes,1,1440)||typeof s.conditional!=='boolean')||new Set(item.stages.map(s=>s.phase+':'+s.day)).size!==item.stages.length||item.stages.some(s=>item.endDay!==null&&s.day>String(item.endDay))))throw new Error(where+'工程の形式・重複・終了日を確認してください。');
@@ -69,8 +86,9 @@ export function parseSchedule(raw:string):LearningSchedule {
     throw Error(where+'家庭教師の工程・日付・目安時間を確認してください。');
    }
   }
-  if(taskIds.has(item.taskId))throw new Error(where+'同じtaskIdが重複しています。分割範囲は1課題へまとめてください。');taskIds.add(item.taskId);
-  if(!p.scope.some(s=>obj(s)&&s.unit===item.unit&&Array.isArray(s.subjects)&&s.subjects.includes(item.subject)))throw new Error(where+'対象の回・教科に含まれていません。');
+  const ids=wbsOnly?wbsIds:taskIds;
+  if(ids.has(item.taskId))throw new Error(where+'同じtaskIdが重複しています。分割範囲は1課題へまとめてください。');ids.add(item.taskId);
+  if(!wbsOnly&&!p.scope.some(s=>obj(s)&&s.unit===item.unit&&Array.isArray(s.subjects)&&s.subjects.includes(item.subject)))throw new Error(where+'対象の回・教科に含まれていません。');
   const work:Record<string,{units:number;minutes:number}>={};
   for(const r of item.ranges){
    if(!obj(r)||!keys(r,['id','label','units','minutes','day'])||!scheduleId(r.id)||!text(r.label,150)||!num(r.units,.01,10000)||!num(r.minutes,1,1440)||!day(r.day))throw new Error(where+'範囲ID・作業量・予定時間・予定日が不正です。');
@@ -82,6 +100,7 @@ export function parseSchedule(raw:string):LearningSchedule {
   const b=item.baseline,e=b.evidence;
   if(!keys(b,['id','targetDay','daily','evidence','basisStatus'])||!scheduleId(b.id)||(b.basisStatus!==undefined&&!['unmeasured','measured_work'].includes(String(b.basisStatus)))||!day(b.targetDay)||!obj(b.daily)||Object.keys(b.daily).length>366||Object.entries(b.daily).some(([d,w])=>!validDay(d)||!num(w,0,100))||!obj(e)||!keys(e,['provisional','historyCount','estimatedMinutes','method','conditions','manualAdjustmentMinutes','historyRefs'])||(e.historyRefs!==undefined&&!strings(e.historyRefs,100))||typeof e.provisional!=='boolean'||!Number.isInteger(e.historyCount)||!num(e.historyCount,0,100000)||!(e.estimatedMinutes===null||num(e.estimatedMinutes,1,100000))||!text(e.method,600)||!strings(e.conditions,15)||!(e.manualAdjustmentMinutes===null||num(e.manualAdjustmentMinutes,1,100000)))throw new Error(where+'固定目標・推定根拠の形式が不正です。');
   const total=Object.values(b.daily).reduce<number>((n,w)=>n+Number(w),0);if((b.targetDay===null&&total!==0)||(b.targetDay!==null&&!(b.basisStatus==='unmeasured'&&e.provisional===true&&Object.keys(b.daily).length===0)&&(Math.abs(total-100)>1e-5||!Object.hasOwn(b.daily,String(b.targetDay)))))throw new Error(where+'目標日と固定基準の日別割合が一致しません。');
+  if(wbsOnly&&!isWbsOnlyItem(item as ScheduleItem))throw new Error(where+'WBSには正式日程・確定期限・固定目標を含められません。');
  }
  return p as unknown as LearningSchedule;
 }
@@ -104,13 +123,22 @@ export function scheduleMergeErrors(next:LearningSchedule,tasks:PlanningTask[],c
  const applied=new Set(next.sync.decisions.filter(d=>d.kind==='applied').map(d=>d.taskId));
  const old=new Map(current?.items.map(i=>[i.taskId,i]));
  const fresh=new Map(next.items.map(i=>[i.taskId,i]));
+ const registry=new Map(next.wbsItems?.map(i=>[i.taskId,i]));
+ const storedWbs=new Map(current?.wbsItems?.map(i=>[i.taskId,i]));
  const errors:string[]=[];
  for(const item of old.values()){
   const merged=fresh.get(item.taskId);
+  if(!merged&&isWbsOnlyItem(item)&&canonical(registry.get(item.taskId))===canonical(item))continue;
   if(!merged||!applied.has(item.taskId)&&canonical(merged)!==canonical(item)||
      canonical(merged.baseline)!==canonical(item.baseline)||merged.deadline!==item.deadline){
    errors.push(item.title+'：既存予定・固定目標・期限の保持を確認してください。');
   }
+ }
+ for(const item of storedWbs.values())if(!registry.has(item.taskId))errors.push(item.title+'：保存済みのWBSを保持してください。');
+ for(const item of registry.values()){
+  if(canonical(item)===canonical(storedWbs.get(item.taskId)))continue;
+  const task=tasks.find(t=>t.id===item.taskId);
+  if(!task||!matchesScheduleTask(item,task))errors.push(item.title+'：WBSと本番の課題が一致しません。');
  }
  for(const id of applied){
   const item=fresh.get(id),task=tasks.find(t=>t.id===id);

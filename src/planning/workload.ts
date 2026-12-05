@@ -39,7 +39,7 @@ function documentScope(task:PlanningTask,current:LearningSchedule|null):WorkScop
 }
 
 const usable=(task:PlanningTask,units:number)=>task.history.filter(h=>!h.operationCheck&&h.reviewStatus!=='pending'&&
- (h.graded===true||typeof h.score==='number'&&Number.isFinite(h.score))&&Number.isFinite(h.duration)&&h.duration>0&&
+ (h.graded===true||typeof h.score==='number'&&Number.isFinite(h.score))&&Number.isFinite(h.duration)&&h.duration>=30&&
  h.units===units&&(h.attemptType==='first'||h.attemptType==='redo'));
 
 export function workloadEvidence(task:PlanningTask,ranges:ScheduleRange[],tasks:PlanningTask[],current:LearningSchedule|null){

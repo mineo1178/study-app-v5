@@ -14,6 +14,13 @@ node dist-ssr/schedule-sync/run.js publish $integrationRoot '02_candidates/<検�
 
 ## Windowsの実行
 
+### WBSの保存と正式予定
+
+- 対応版は日付のないWBSを計画内の `wbsItems` に保存します。`items` の100件上限は正式予定に適用します。WBSと正式予定の両方を含む計画ファイルは500KBまでです。保存する計画文書と採用ポインタは従来どおり同じトランザクションで更新します。
+- 既存計画の移行候補では、日付・範囲・期限・固定目標のない旧WBSを、同じ内容のまま `wbsItems` に添えます。一致した行だけを正式予定側から外します。移行前のrevisionはそのまま保存されます。新規WBSと正式予定の両方を持つ課題は、既存の正式工程を優先して表示します。
+- 初めて `wbsItems` を採用する前に、WebアプリとWindows同期ランナーを対応版に揃え、現在のrevisionを両方で読み取れることを確認します。旧版は `wbsItems` 付き計画の読み込みに対応しないため、旧画面では更新が必要です。稼働中の学習画面や利用中端末の確認が済むまで、従来形式の採用ポインタを保持します。
+- 一度WBSの分離を採用した後は、新規課題に日付を付けられなくても、登録済みの範囲と実績からWBSを保存します。正式日付は確定期限・学習枠・工程順を確認できた分だけ付けます。
+
 CLIは `npx vite build --ssr scripts/schedule-sync/run.ts --outDir dist-ssr/schedule-sync` でビルドします。Webビルドの出力先とは別に置きます。本番アプリと同じFirebase project、家族、利用者を `04_private/schedule-sync/config.json` で指定します。このフォルダはWindows利用者とSYSTEMがアクセスできるようにします。
 
 ```powershell

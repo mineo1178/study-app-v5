@@ -18,6 +18,8 @@ const peers={...task,id:'prior',unit:'第13回',history:[
  {attemptType:'first',duration:3000,graded:true,units:4},
  {attemptType:'first',duration:3000,graded:true,units:5,reviewStatus:'pending'},
  {attemptType:'redo',duration:3000,graded:true,units:5,operationCheck:true},
+ {attemptType:'first',duration:1,graded:true,units:5},
+ {attemptType:'redo',duration:1,graded:true,units:5},
 ]};
 
 it('keeps section labels and pages without a count unmeasured and estimates only equivalent graded work',()=>{
@@ -43,8 +45,9 @@ it('only uses a documentary assignment with a current verified task match',()=>{
 });
 
 it('sends a grounded estimate to the existing schedule validation without mutating tasks or asserting progress',()=>{
+ const scheduled={...task,planning:{...emptyPlan(),deadline:today}};
  const input={current:null,previous:null,autoRevision:0,today,observedAt:now,confirmedCapacities:{[today]:40},binding,
-  tasks:[task,{...peers,status:'completed' as const}].map(task=>({task,createdAt:now-10,updatedAt:now-10}))};
+  tasks:[scheduled,{...peers,status:'completed' as const}].map(task=>({task,createdAt:now-10,updatedAt:now-10}))};
  const before=structuredClone(input.tasks);
  const evaluation=tutorInput(input,[task.unit]);
  expect(evaluation.placements).toHaveLength(1);

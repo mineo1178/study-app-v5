@@ -3,18 +3,26 @@ import {liveQuestionMeasurement,questionActual,questionComparison} from './quest
 import { getJstDay } from '../review/model';
 import { difference,aggregate,validDay,makeBaseline,planOf,type PlanningTask } from './model';
 import { oldItem,taskIdentity } from './official-schedule';
-import { actualOf,scheduleDaily,scheduleProgress,type LearningSchedule,type ScheduleItem } from './schedule';
-export function displayItem(task:PlanningTask,plan:LearningSchedule|null){const existing=oldItem(task),native=plan?.items.find(i=>i.taskId===task.id);return native?{...native,ranges:native.ranges.length?native.ranges:existing.ranges,dailyWork:native.ranges.length?native.dailyWork:existing.dailyWork,baseline:task.planning?.targetRevisions?.some(r=>r.id===task.planning?.baseline?.id)?existing.baseline:native.baseline.targetDay||!existing.baseline.targetDay?native.baseline:existing.baseline}:existing;}
+import { actualOf,registeredWbs,scheduleDaily,scheduleProgress,type LearningSchedule,type ScheduleItem } from './schedule';
+export function displayItem(task:PlanningTask,plan:LearningSchedule|null){
+ const existing=oldItem(task),native=plan?.items.find(i=>i.taskId===task.id),wbs=registeredWbs(task,plan)?.tutor;
+ if(!native)return wbs?{...existing,tutor:wbs}:existing;
+ return {...native,tutor:native.tutor??wbs,ranges:native.ranges.length?native.ranges:existing.ranges,
+  dailyWork:native.ranges.length?native.dailyWork:existing.dailyWork,
+  baseline:task.planning?.targetRevisions?.some(r=>r.id===task.planning?.baseline?.id)?existing.baseline:native.baseline.targetDay||!existing.baseline.targetDay?native.baseline:existing.baseline};
+}
 export function bookedScheduleMinutes(tasks:PlanningTask[],items:Iterable<ScheduleItem>){
  const minutes:Record<string,number>={};
  const adopted=new Map<string,ScheduleItem>();
+ const live=new Map(tasks.map(task=>[task.id,task]));
  function add(ranges:ScheduleItem['ranges']|NonNullable<ScheduleItem['stages']>|TutorStep[]){
   for(const {day,minutes:duration} of ranges)if(day)minutes[day]=(minutes[day]??0)+duration;
  }
  for(const item of items){
   adopted.set(item.taskId,item);
   add(item.stages?.length?item.stages:item.ranges);
-  if(item.tutor)add(item.tutor.steps);
+  const task=live.get(item.taskId);
+  if(item.tutor)add(task?visibleTutorSteps(task,item):item.tutor.steps);
  }
  for(const task of tasks)if(task.status!=='completed'&&task.planning?.ranges?.length){
   const item=adopted.get(task.id);

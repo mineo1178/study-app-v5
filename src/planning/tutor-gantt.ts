@@ -34,7 +34,8 @@ export function tutorGantt(tasks:PlanningTask[],plan:LearningSchedule|null,today
  };
  const cycles=activeStudyCycles(calendar,today);
  const adoptedItems=new Map(plan?.items.map(item=>[item.taskId,item]));
- const membership=new Map(tasks.map(task=>[task.id,taskStudyCycle(task,adoptedItems.get(task.id),calendar)]));
+ const membership=new Map(tasks.map(task=>[task.id,
+  taskStudyCycle(task,adoptedItems.get(task.id),calendar,displayItem(task,plan).tutor?.wbs)]));
  const agenda=new Map(tutorAgenda(tasks,plan,today,calendar).map(entry=>[entry.task.id,entry]));
  const calculationActuals=new Map<string,CalculationActual[]>();
  for(const row of attempts){

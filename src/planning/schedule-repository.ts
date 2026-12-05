@@ -33,12 +33,15 @@ export async function saveScheduleSyncState(db:Firestore,family:string,owner:Sch
 }
 export function assertScheduleRevision(plan:LearningSchedule,digest:string,ledger:{revision:number;digest:string}|undefined){if(!ledger)return;if(plan.revision<ledger.revision)throw new Error('旧revisionは取り込めません。ローカルの計画ファイルを更新してください。');if(plan.revision===ledger.revision&&digest!==ledger.digest)throw new Error('同じrevisionの内容が変更されています。revisionを増やしてください。');}
 export async function importSchedule(db:Firestore,family:string,owner:ScheduleOwner,input:LearningSchedule,sync?:ScheduleSyncFence){
- const plan=parseSchedule(JSON.stringify(input)),digest=await scheduleDigest(plan),versionId=plan.planId+'--r'+plan.revision;
- if(!!plan.sync!==!!sync)throw Error('自動同期の取込経路が一致しません。');
+ const incoming=parseSchedule(JSON.stringify(input)),versionId=incoming.planId+'--r'+incoming.revision;
+ if(!!incoming.sync!==!!sync)throw Error('自動同期の取込経路が一致しません。');
  if(!owner.active())throw new Error('利用者が切り替わりました。');
  const commit=()=>runTransaction(db,async tx=>{
-  const root=scheduleRoot(db,family,owner.uid),version=doc(root,'plans',versionId),ledger=doc(root,'ledgers',plan.planId);
-  const [pointer,existing,watermark,...snapshots]=await Promise.all([tx.get(root),tx.get(version),tx.get(ledger),...plan.items.map(i=>tx.get(doc(db,'families',family,'tasks',i.taskId)))]);
+  const root=scheduleRoot(db,family,owner.uid),version=doc(root,'plans',versionId),ledger=doc(root,'ledgers',incoming.planId);
+  const taskIds=sync?[...sync.taskDigests.keys()]:incoming.items.map(i=>i.taskId);
+  const [pointer,existing,watermark,...snapshots]=await Promise.all([
+   tx.get(root),tx.get(version),tx.get(ledger),...taskIds.map(id=>tx.get(doc(db,'families',family,'tasks',id)))
+  ]);
   if(!owner.active())throw new Error('利用者が切り替わりました。');
   const live=snapshots.filter(s=>s.exists()&&!s.data()._deletion);
   const tasks=live.map(s=>({...s.data(),id:s.id,history:s.data()?.history??[]}) as PlanningTask);
@@ -54,26 +57,34 @@ export async function importSchedule(db:Firestore,family:string,owner:ScheduleOw
     previousPlan=parseSchedule(JSON.stringify(previous.data().plan));
     if(await scheduleDigest(previousPlan)!==sync.pointer.digest)throw changedDuringSync();
    }
+  }else if(pointer.exists()){
+   const previous=await tx.get(doc(root,'plans',pointer.data().versionId));
+   if(!previous.exists())throw changedDuringSync();
+   previousPlan=parseSchedule(JSON.stringify(previous.data().plan));
+   if(await scheduleDigest(previousPlan)!==pointer.data().digest)throw changedDuringSync();
   }
+  if(!sync&&incoming.wbsItems&&canonical(incoming.wbsItems)!==canonical(previousPlan?.wbsItems))
+   throw Error('家庭教師WBSの更新には自動同期を使用してください。');
+  const plan=!sync&&previousPlan?.wbsItems?parseSchedule(JSON.stringify({...incoming,wbsItems:previousPlan.wbsItems})):incoming;
+  const digest=await scheduleDigest(plan);
   const errors=sync?scheduleMergeErrors(plan,tasks,previousPlan,owner.binding):scheduleErrors(plan,tasks,owner.binding);
   if(errors.length)throw new Error(errors.join('\n'));
   assertScheduleRevision(plan,digest,watermark.exists()?watermark.data() as {revision:number;digest:string}:undefined);
   if(existing.exists()){
    if(existing.data().digest!==digest)throw new Error('同じrevisionの保存済み内容と一致しません。');
    if(pointer.data()?.versionId!==versionId)throw new Error('このrevisionは旧計画履歴です。新revisionで取り込んでください。');
-   return{duplicate:true,versionId};
+   return{duplicate:true,versionId,plan};
   }
   if(plan.proposalImport&&(pointer.data()?.versionId??null)!==plan.baseVersion)throw new Error('採用済み計画が更新されています。最新計画から照合プレビューを作り直してください。');
   if(!sync&&plan.items.some(i=>i.stages?.length)&&pointer.exists()){
-   const previous=await tx.get(doc(root,'plans',pointer.data().versionId));
-   const conflicts=stageImportConflicts(plan,previous.data()?.plan??null);
+   const conflicts=stageImportConflicts(plan,previousPlan);
    if(conflicts.length)throw new Error(conflicts.join('\n'));
   }
   const importedAt=Date.now(),meta:SchedulePointer={schemaVersion:1,planId:plan.planId,revision:plan.revision,versionId,digest,generatedAt:plan.generatedAt,importedAt};
   if(!owner.active())throw new Error('利用者が切り替わりました。');
   tx.set(version,{plan,digest,importedAt});tx.set(ledger,{revision:plan.revision,digest});tx.set(root,meta);
   if(syncRef&&sync)tx.set(syncRef,sync.next);
-  return{duplicate:false,versionId};
+  return{duplicate:false,versionId,plan};
  });
  // An immutable-version rule can reject the losing concurrent create before
  // Firestore returns a transaction conflict. Re-read once under the same rules.

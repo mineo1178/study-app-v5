@@ -9,7 +9,8 @@ import {addDays,type PlanningTask} from '../../src/planning/model';
 import {replanCapacities} from '../../src/planning/schedule-capacity';
 export {replanCapacities} from '../../src/planning/schedule-capacity';
 import {oldItem} from '../../src/planning/official-schedule';
-import {canonical,materialKey,parseSchedule,type LearningSchedule,type ScheduleItem} from '../../src/planning/schedule';
+import {isCalculationTask} from '../../src/daily-calculation-view';
+import {canonical,isWbsOnlyItem,materialKey,parseSchedule,registeredWbs,type LearningSchedule,type ScheduleItem} from '../../src/planning/schedule';
 import {holdCyclePlanning} from '../../src/planning/study-cycle';
 import {mergeTutorSchedule,RECOVERY_WAITING,tutorDeadlineReview,tutorDeadlines,tutorStudyWindow} from '../../src/planning/schedule-sync';
 import {remainingWbsParts,wbsEarliestDay} from '../../src/planning/tutor-wbs-days';
@@ -160,7 +161,7 @@ function retainedPrefix(option:TutorOption,booked:Record<string,number>,limits:R
 function durations(task:PlanningTask,phase:TutorPhase,count:number|null,workload:ReturnType<typeof workloadEvidence>){
  const {scope,time}=workload;
  const difficult=/(?:ADVANCE|発展|応用|アドバンス)/i.test([task.materialName,task.title].join(' '));
- const history=task.history.filter(h=>!h.operationCheck&&h.reviewStatus!=='pending'&&h.attemptType==='redo'&&h.duration>0);
+ const history=task.history.filter(h=>!h.operationCheck&&h.reviewStatus!=='pending'&&h.attemptType==='redo'&&h.duration>=30);
  const sampled=history.findLast(h=>h.units&&h.units>0);
  switch(phase){
   case 'exercise':return Math.min(1440,Math.max(1,Math.ceil(
@@ -175,6 +176,28 @@ function durations(task:PlanningTask,phase:TutorPhase,count:number|null,workload
   case 'review':return Math.min(15,Math.max(5,(count??1)*2));
   case 'check':return 4;
  }
+}
+
+function enrollWbs(input:ReplanInput,rounds:Set<string>){
+ if(!input.current?.wbsItems)return [];
+ const calendar=input.calendar??DEFAULT_CALENDAR,cycles=activeStudyCycles(calendar,input.today);
+ const already=new Set(input.current.wbsItems.map(item=>item.taskId));
+ const live=input.tasks.map(entry=>entry.task);
+ return input.tasks.flatMap(({task,updatedAt}):ScheduleItem[]=>{
+  if(!rounds.has(task.unit)||already.has(task.id)||updatedAt>input.observedAt||!Object.hasOwn(SUBJECTS,task.subject))return [];
+  const base=oldItem(task),state=tutorWorkflow(task),calculation=isCalculationTask(task);
+  const cycle=[cycles.current,cycles.next].find(row=>row?.unit===task.unit);
+  const startDay=cycle?.start&&cycle.start>input.today?cycle.start:input.today;
+  const targetDay=cycle?.end&&cycle.end>=startDay?cycle.end:startDay;
+  const workload=workloadEvidence(task,base.ranges,live,input.current);
+  const remaining=(calculation||task.status==='completed'?[]:state.phases).map(phase=>({
+   phase,minutes:durations(task,phase,state.count,workload),estimated:true,conditional:phase==='correction'&&state.count===null,
+  }));
+  return [{...oldItem({...task,planning:undefined}),materialId:base.materialId,tutor:{
+   scope:workload.scope?.label.slice(0,200)??null,steps:[],...(remaining.length?{remaining}:{}),
+   wbs:{priority:'P2',startDay,targetDay,hints:[],...(calculation?{calculation:true}:{})},
+  }}];
+ });
 }
 
 function placePhases(option:TutorOption,free:Record<string,number>){
@@ -228,6 +251,7 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
  const {current,tasks,today,confirmedCapacities}=input;
  const adopted=new Map(current?.items.map(i=>[i.taskId,i]));
  const target=new Set(rounds),live=tasks.map(entry=>entry.task);
+ const enrollments=enrollWbs(input,target);
  const calendar=input.calendar??DEFAULT_CALENDAR;
  const {current:activeCycle,next:nextCycle}=activeStudyCycles(calendar,today);
  const occurrences=studyCycles(calendar);
@@ -249,7 +273,7 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
    row.reason='other';continue;
   }
   const freshWbs=task.status==='completed'?undefined:input.wbs?.get(task.id);
-  const priorWbs=task.status==='completed'?undefined:old?.tutor?.wbs;
+  const priorWbs=task.status==='completed'?undefined:old?.tutor?.wbs??registeredWbs(task,current)?.tutor?.wbs;
   // A newer result invalidates old time estimates, but confirmed WBS dates can still guide the live phases.
   const wbs=freshWbs&&!freshWbs.hints.length&&priorWbs?.hints.length?
    {...freshWbs,hints:priorWbs.hints}:freshWbs??priorWbs;
@@ -342,8 +366,8 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
  const available=Object.fromEntries(Object.entries(capacities).map(([day,limit])=>[day,limit-(reserved[day]??0)]));
  const fingerprint=digest({version:10,rounds,base:current?[current.planId,current.revision]:null,calendar,
   candidates:candidates.map(({item,deadline,testDays,retryDay,earliestDay,phaseEstimates,scope,kept,wbs})=>({id:item.taskId,identity:[item.title,item.materialId],deadline,testDays,retryDay,earliestDay,phaseEstimates,scope,kept,wbs})),
-  available,placements});
- return {capacities,options,placements,diagnostics,fingerprint,calendarChanged,eligibleTasks:candidates.length,
+  available,placements,enrollments});
+ return {capacities,options,placements,diagnostics,fingerprint,calendarChanged,enrollments,eligibleTasks:candidates.length,
   capacityDays:Object.values(capacities).filter(minutes=>minutes>0).length,
   data:{today,available,seed:placements,tasks:options.map(({item,deadline,testDays,steps,retryDay,earliestDay,kept},task)=>({
    task,round:rounds.indexOf(item.unit),subject:item.subject,deadline,testDays,retryDay,earliestDay:kept.at(-1)?.day??earliestDay,
@@ -369,24 +393,30 @@ export function validateTutorPlan(input:ReplanInput,available:ReturnType<typeof 
   for(const [index,step] of steps.entries())used[row.days[index]]=(used[row.days[index]]??0)+step.minutes;
   items.push({...item,tutor:planFor(option,row.days)});
  }
- if(!items.length&&!available.calendarChanged)return null;
+ if(!items.length&&!available.calendarChanged&&!available.enrollments.length)return null;
  if(Object.entries(used).some(([day,minutes])=>minutes>available.data.available[day]))throw Error('家庭教師の予定が学習枠を超えています。');
- const scope:LearningSchedule['scope']=items.length?[]:structuredClone(input.current!.scope);
- for(const item of items){
+ const scope:LearningSchedule['scope']=items.length||available.enrollments.length?[]:structuredClone(input.current!.scope);
+ for(const item of [...items,...available.enrollments]){
   const matching=scope.find(s=>s.unit===item.unit);
   if(!matching)scope.push({unit:item.unit,subjects:[item.subject],deadline:null});
   else if(!matching.subjects.includes(item.subject))matching.subjects.push(item.subject);
  }
+ const undated=input.current?.wbsItems?items.filter(isWbsOnlyItem):[];
+ const formalItems=items.filter(item=>!undated.includes(item));
+ const wbsItems=[...new Map([...available.enrollments,...undated].map(item=>[item.taskId,item])).values()];
  const targetRounds=scope.map(s=>s.unit),baseVersion=input.current?input.current.planId+'--r'+input.current.revision:null;
  const candidate=parseSchedule(JSON.stringify({schemaVersion:'learning-schedule/1',planId,revision,baseVersion,
   generatedAt:new Date(now).toISOString(),accountBinding:input.binding,provisional:true,
   ...(input.wbs&&input.calendar?{calendar:input.calendar}:{}),
   notes:['家庭教師CLIが現在の演習・採点・解き直し・理解確認に合わせた予定を作成。時間は仮見積。'],
   gaps:['確定期限または空き枠に収まらない残工程は次回照合。'],
-  scope,capacities:Object.fromEntries(Object.keys(used).map(day=>[day,capacities[day]])),items,
+  scope,capacities:Object.fromEntries(Object.keys(used).map(day=>[day,capacities[day]])),
+  items:formalItems,...(wbsItems.length?{wbsItems}:{}),
  }));
  const merged=mergeTutorSchedule({...input,candidate,source:{planId,revision,baseVersion,digest:digest(candidate)},now,targetRounds});
- if(!merged.plan||merged.changed.length!==items.length)throw Error('最新の記録との照合で家庭教師工程を適用できません。');
+ if(!merged.plan||merged.changed.length!==formalItems.length||
+  wbsItems.some(item=>!merged.plan!.wbsItems?.some(saved=>canonical(saved)===canonical(item))))
+  throw Error('最新の記録との照合で家庭教師工程を適用できません。');
  return {candidate,targetRounds};
 }
 
@@ -406,15 +436,15 @@ export async function handleReplan(options:{stateDir:string;root:string;executab
   const existing=JSON.parse(await readFile(path,'utf8')) as Request;
   return {id,status:existing.status,duplicate:true,...(existing.cliStarted?{cliStarted:true}:{})};
  }
- if(!request.placeable&&!available.calendarChanged){
+ if(!request.placeable&&!available.calendarChanged&&!available.enrollments.length){
   request.status='no_safe_plan';
   request.reason=!request.eligibleTasks?'保護条件を満たす更新対象の学習工程がありません。':'空き枠・期限・工程順序を満たす新しい配置はありません。';
   await writeJsonAtomic(path,request);
   return {id,status:request.status};
  }
  let answer:unknown=[];
- if(request.placeable){
-  if(!executable)return {id,status:request.status};
+ if(request.placeable&&!executable&&!available.enrollments.length)return {id,status:request.status};
+ if(request.placeable&&executable){
   request.status='running';
   await writeJsonAtomic(path,request);
   try{answer=await requestTutor(executable,available.data,()=>{request.cliStarted=true;});}
@@ -429,7 +459,8 @@ export async function handleReplan(options:{stateDir:string;root:string;executab
   const planId=source?.planId??input.previous?.source?.planId??input.current?.planId??'tutor-replan-v1';
   const revision=Math.max(source?.revision??0,input.previous?.source?.revision??0,input.current?.planId===planId?input.current.revision:0)+1;
   const now=Date.now();
-  const plan=validateTutorPlan(input,available,answer,planId,revision,now);
+  const candidateInput=request.placeable&&!executable?{...available,options:[]}:available;
+  const plan=validateTutorPlan(input,candidateInput,answer,planId,revision,now);
   if(!plan)throw Error('検証できる公開候補がありません。');
   if(!await stillCurrent())throw Error('再計画中に本番または公開元が変わりました。');
   const candidate='02_candidates/auto-replan-r'+revision+'-'+id.slice(0,16)+'.json';

@@ -7,7 +7,7 @@ import {prepareScheduleFile} from './import-file';
 import {validDay,type PlanningTask} from './model';
 import {oldItem} from './official-schedule';
 import {AUTO_SCHEDULE_ID,type ScheduleSyncState,type SyncDecision,type SyncSource} from './schedule-sync-state';
-import {actualOf,canonical,materialKey,type LearningSchedule,type ScheduleItem} from './schedule';
+import {actualOf,canonical,isWbsOnlyItem,matchesScheduleTask,type LearningSchedule,type ScheduleItem} from './schedule';
 
 export type SyncTask={task:PlanningTask;createdAt:number;updatedAt:number};
 export type SyncClassification={
@@ -120,7 +120,7 @@ export function mergeTutorSchedule(input:SyncInput){
  if(candidate.calendar&&canonical(candidate.calendar)!==canonical(input.calendar))throw Error('家庭教師のイベント参照が変更されています。');
  const currentVersion=versionId(current);
  const replay=previous?.source?.revision===source.revision;
- const capacityOnly=!candidate.items.length;
+ const capacityOnly=!candidate.items.length&&!candidate.wbsItems?.length;
  if(candidate.accountBinding!==binding||source.planId!==candidate.planId||source.revision!==candidate.revision||
     source.baseVersion!==(candidate.baseVersion??null)||candidate.sync||candidate.proposalImport||
     candidate.confirmedCapacityDays!==undefined||candidate.items.some(i=>i.stages?.length&&!i.tutor)){
@@ -138,11 +138,14 @@ export function mergeTutorSchedule(input:SyncInput){
  const proposed=new Map(candidate.items.map(i=>[i.taskId,i]));
  const live=new Map(tasks.map(e=>[e.task.id,e]));
  const nextItems=new Map(currentItems);
+ const registry=new Map(current?.wbsItems?.map(item=>[item.taskId,item]));
  const appliedAlready=new Set(replay?previous.appliedTaskIds:[]);
  const waitingAlready=new Set(replay?previous.waitingTaskIds:[]);
  const classifications:SyncClassification[]=[];
  const decisions:SyncDecision[]=[];
  const changed:ScheduleItem[]=[];
+ const wbsChanged:ScheduleItem[]=[];
+ const detached:ScheduleItem[]=[];
  const classify=(i:Pick<ScheduleItem,'taskId'|'unit'|'title'>,kind:SyncClassification['kind'],outcome:SyncClassification['outcome'],reason:string)=>{
   classifications.push({taskId:i.taskId,unit:i.unit,title:i.title,kind,outcome,reason});
   if(outcome==='applied'||outcome==='waiting'||outcome==='held')decisions.push({taskId:i.taskId,kind:outcome,reason});
@@ -151,8 +154,7 @@ export function mergeTutorSchedule(input:SyncInput){
   const entry=live.get(item.taskId),old=currentItems.get(item.taskId);
   if(!entry){classify(item,'C','waiting','本番に一致するtaskIdの登録待ち');continue;}
   const {task}=entry;
-  if(item.unit!==task.unit||item.subject!==task.subject||item.category!==task.category||
-     item.materialName!==task.materialName||item.materialId!==materialKey(task)||item.title!==task.title){
+  if(!matchesScheduleTask(item,task)){
    classify(item,'D','held','回・教科・教材または課題名が一致しない');continue;
   }
   if(appliedAlready.has(item.taskId)||old&&(canonical(item)===canonical(old)||sameHistoricalSlots(old,item,today))){
@@ -169,6 +171,23 @@ export function mergeTutorSchedule(input:SyncInput){
   nextItems.set(item.taskId,next);
   changed.push(next);
   classify(item,'A','applied','一致した最新課題の日別範囲を統合');
+ }
+ // A WBS can be retained even when the task is running or has no available day.
+ // All its changes are validated before any part of the input is written.
+ if(!replay)for(const row of candidate.wbsItems??[]){
+  const entry=live.get(row.taskId);
+  if(!entry||!input.targetRounds.includes(row.unit)||!isWbsOnlyItem(row)||
+    !matchesScheduleTask(row,entry.task)||entry.updatedAt>input.observedAt)
+   throw Error(row.title+'：WBSと本番の課題または取得時点が一致しません。');
+  if(canonical(registry.get(row.taskId))!==canonical(row)){
+   registry.set(row.taskId,row);
+   wbsChanged.push(row);
+  }
+  const old=currentItems.get(row.taskId);
+  if(old&&!proposed.has(row.taskId)&&canonical(old)===canonical(row)){
+   nextItems.delete(row.taskId);
+   detached.push(row);
+  }
  }
  for(const {task} of tasks){
   if(proposed.has(task.id))continue;
@@ -192,7 +211,7 @@ export function mergeTutorSchedule(input:SyncInput){
  const capacityChanged=canonical(capacities)!==canonical(oldCapacities)||
   canonical(confirmedCapacityDays)!==canonical(oldConfirmedDays);
  const calendarChanged=!!candidate.calendar&&canonical(current?.calendar)!==canonical(candidate.calendar);
- const savePlan=changed.length>0||!replay&&(calendarChanged||capacityOnly&&capacityChanged);
+ const savePlan=changed.length>0||wbsChanged.length>0||detached.length>0||!replay&&(calendarChanged||capacityOnly&&capacityChanged);
  if(savePlan){
   const booked=bookedScheduleMinutes(tasks.map(entry=>entry.task),nextItems.values());
   for(const day of capacityDays){
@@ -202,7 +221,7 @@ export function mergeTutorSchedule(input:SyncInput){
   }
  }
  const scope=structuredClone(current?.scope??[]);
- for(const item of changed){
+ for(const item of [...changed,...wbsChanged]){
   if(scope.some(s=>s.unit===item.unit&&s.subjects.includes(item.subject)))continue;
   const incoming=candidate.scope.find(s=>s.unit===item.unit&&s.subjects.includes(item.subject));
   const deadline=scope.find(s=>s.unit===item.unit)?.deadline??incoming?.deadline??null;
@@ -214,7 +233,8 @@ export function mergeTutorSchedule(input:SyncInput){
   schemaVersion:'learning-schedule/1',planId:AUTO_SCHEDULE_ID,revision:Math.max(current?.revision??0,input.autoRevision)+1,
   baseVersion:currentVersion,generatedAt:new Date(now).toISOString(),accountBinding:binding,
   provisional:candidate.provisional||!!current?.provisional,notes:candidate.notes,gaps:candidate.gaps,
-  scope,capacities,...(confirmedCapacityDays.length?{confirmedCapacityDays}:{}),items:[...nextItems.values()],sync:{source,decisions},
+  scope,capacities,...(confirmedCapacityDays.length?{confirmedCapacityDays}:{}),items:[...nextItems.values()],
+  ...(registry.size?{wbsItems:[...registry.values()]}:{}),sync:{source,decisions},
   ...(candidate.calendar||current?.calendar?{calendar:candidate.calendar??current?.calendar}:{}),
   ...(current?.proposalImport?{proposalImport:current.proposalImport}:{}),
  }:null;
@@ -236,6 +256,6 @@ export function mergeTutorSchedule(input:SyncInput){
   const slots=item.tutor?.steps??Object.entries(item.dailyWork).map(([day,work])=>({day,minutes:work.minutes}));
   for(const {day,minutes} of slots)appliedMinutes[day]=(appliedMinutes[day]??0)+minutes;
  }
- return {plan,state,classifications,unplaced,changed,minutes:appliedMinutes};
+ return {plan,state,classifications,unplaced,changed,wbsChanged,detached,minutes:appliedMinutes};
 }
 import {isCalculationTask} from '../daily-calculation-view';

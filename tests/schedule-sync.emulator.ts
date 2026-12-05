@@ -4,6 +4,8 @@ import {collection,connectFirestoreEmulator,doc,getDocFromServer,getDocsFromServ
 import {importSchedule,saveScheduleSyncState,scheduleRoot,scheduleSyncRef,type SchedulePointer,type ScheduleSyncFence} from '../src/planning/schedule-repository';
 import {mergeTutorSchedule} from '../src/planning/schedule-sync';
 import {canonical} from '../src/planning/schedule';
+import {oldItem} from '../src/planning/official-schedule';
+import {emptyPlan} from '../src/planning/model';
 import {adoptedDay} from '../src/planning/schedule-layers';
 import {seedFamily} from './emulator-admin';
 import {scheduleFixture,scheduleTask} from './schedule-fixture';
@@ -24,10 +26,10 @@ it('atomically adopts the merge as an authenticated member, fences concurrent up
  await seedFamily(family,[uid,'another-member']);
  const {db}=member,owner={uid,binding,active:()=>true},tasks=collection(db,'families',family,'tasks');
  const taskDoc=doc(tasks,scheduleTask.id),additional={...scheduleTask,id:'round14',unit:'第14回',_writeVersion:1};
- const task={...scheduleTask,_writeVersion:1};
+ const task={...scheduleTask,planning:{...emptyPlan(),deadline:'2026-11-12'},_writeVersion:1};
  await setDoc(taskDoc,task);
  await setDoc(doc(tasks,additional.id),additional);
- const stable={...scheduleTask,id:'stable',_writeVersion:1};
+ const stable={...task,id:'stable'};
  await setDoc(doc(tasks,stable.id),stable);
  const before=await getDocsFromServer(tasks);
  const current=scheduleFixture();
@@ -75,4 +77,28 @@ it('atomically adopts the merge as an authenticated member, fences concurrent up
  await expect(getDocFromServer(scheduleSyncRef(other.db,family,uid))).rejects.toMatchObject({code:'permission-denied'});
  await expect(setDoc(scheduleSyncRef(other.db,family,uid),result.state)).rejects.toMatchObject({code:'permission-denied'});
  await expect(setDoc(scheduleSyncRef(db,family,uid),{...result.state,versionId:pointer.versionId})).rejects.toMatchObject({code:'permission-denied'});
+
+ const wbs={...oldItem(additional),tutor:{scope:null,steps:[],remaining:[
+  {phase:'exercise' as const,minutes:12,estimated:true,conditional:false},
+ ],wbs:{priority:'P1' as const,startDay:'2026-11-12',targetDay:'2026-11-13',hints:[]}}};
+ const extension={...candidate,revision:10,items:[],wbsItems:[wbs],baseVersion:adopted.versionId};
+ const wbsInput={...input,candidate:extension,current:saved,previous:partial.state,
+  source:{...input.source,revision:10,digest:'c'.repeat(64),baseVersion:adopted.versionId},targetRounds:['第14回']};
+ const merged=mergeTutorSchedule(wbsInput);
+ const wbsFence={...fence,pointer:adopted,previous:partial.state,next:merged.state,
+  taskDigests:new Map([...fence.taskDigests,[additional.id,canonical(additional)]])};
+ await importSchedule(db,family,owner,merged.plan!,wbsFence);
+ const pointerWithBook=(await getDocFromServer(scheduleRoot(db,family,uid))).data() as SchedulePointer;
+ const bookRef=doc(scheduleRoot(db,family,uid),'plans',pointerWithBook.versionId);
+ const withBook=(await getDocFromServer(bookRef)).data()!.plan;
+ expect(withBook.items).toEqual(saved.items);
+ expect(withBook.wbsItems).toEqual([wbs]);
+ expect((await getDocFromServer(doc(tasks,additional.id))).data()).toEqual(additional);
+ await expect(getDocFromServer(doc(scheduleRoot(other.db,family,uid),'plans',pointerWithBook.versionId)))
+  .rejects.toMatchObject({code:'permission-denied'});
+ expect(mergeTutorSchedule({...wbsInput,current:withBook,previous:merged.state}).plan).toBeNull();
+ const manual={...current,revision:4};
+ const imported=await importSchedule(db,family,owner,manual);
+ expect(imported.plan.wbsItems).toEqual([wbs]);
+ expect((await getDocFromServer(bookRef)).data()!.plan).toEqual(withBook);
 });

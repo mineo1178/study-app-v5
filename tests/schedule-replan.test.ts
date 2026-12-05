@@ -17,6 +17,25 @@ const row={taskId:registered.id,unit:registered.unit,status:registered.status,cr
 const events=detectReplan([row],{snapshot:[]},[row],[row.unit]);
 const rounds=[registered.unit];
 
+it('enrolls every new task in WBS without using zero-minute days or inventing scope',()=>{
+ const current={...scheduleFixture(),accountBinding:binding,wbsItems:[]};
+ const newTasks=Array.from({length:48},(_,i)=>({...scheduleTask,id:'round-16-'+i,unit:'第16回',isRunning:i===0}));
+ const input={current,previous:null,autoRevision:0,binding,today,observedAt:now,confirmedCapacities:{[today]:0},
+  tasks:[scheduleTask,...newTasks].map(task=>({task,createdAt:now-10,updatedAt:now-10}))};
+ const evaluation=tutorInput(input,['第16回']);
+ expect(evaluation.placements).toEqual([]);
+ const {candidate,targetRounds}=validateTutorPlan(input,evaluation,[],current.planId,2,now)!;
+ expect(candidate.items).toEqual([]);
+ expect(candidate.wbsItems).toHaveLength(48);
+ expect(candidate.wbsItems!.every(row=>row.tutor?.scope===null&&row.tutor.steps.length===0)).toBe(true);
+ const args={...input,candidate,targetRounds,now,source:{planId:current.planId,revision:2,
+  baseVersion:current.planId+'--r'+current.revision,digest:'b'.repeat(64)}};
+ const next=mergeTutorSchedule(args);
+ expect(next.plan?.items).toEqual(current.items);
+ expect(next.plan?.wbsItems).toHaveLength(48);
+ expect(tutorInput({...input,current:next.plan},['第16回']).enrollments).toEqual([]);
+});
+
 it('detects a new round and task, grading and correction changes, completion and the first overdue day',()=>{
  const task={...scheduleTask,planning:{...emptyPlan(),deadline:'2026-11-11'}};
  const first={...row,taskId:task.id,unit:task.unit,...replanSnapshot(task,null,undefined,'2026-11-11')};
