@@ -158,6 +158,26 @@ it('keeps a split exercise and every later phase through adoption and fills only
  expect(final.candidate.items[0].tutor?.remaining).toBeUndefined();
 });
 
+it('preserves future exercise and grading reservations when their estimates change',()=>{
+ const planned={...registered,planning:{...registered.planning,deadline:'2026-11-14'}};
+ const input={current:null,previous:null,autoRevision:0,binding,today,observedAt:now,
+  confirmedCapacities:{[today]:10,'2026-11-13':15,'2026-11-14':30},
+  tasks:[{task:planned,createdAt:now-10,updatedAt:now-10}]};
+ const first=tutorInput(input,rounds);
+ const original=validateTutorPlan(input,first,first.placements,'tutor-sync-v1',1,now)!;
+ const plan=mergeTutorSchedule({...input,...original,now,
+  source:{planId:'tutor-sync-v1',revision:1,baseVersion:null,digest:'a'.repeat(64)}}).plan!;
+ const item=plan.items[0],oldTutor=item.tutor!;
+ const saved=oldTutor.steps.filter(step=>step.phase==='exercise'||step.phase==='grading').map(step=>
+  ({...step,minutes:step.phase==='exercise'?6:4}));
+ const current={...plan,items:[{...item,tutor:{...oldTutor,steps:saved}}]};
+ const next=tutorInput({...input,current},rounds);
+ expect(next.options[0].kept).toEqual(saved);
+ const candidate=validateTutorPlan({...input,current},next,next.placements,'tutor-sync-v1',2,now)!;
+ expect(candidate.candidate.items[0].tutor?.steps.slice(0,saved.length)).toEqual(saved);
+ expect([...new Set(candidate.candidate.items[0].tutor?.steps.slice(saved.length).map(step=>step.phase))]).toEqual(['correction','check']);
+});
+
 it('requires dedicated recovery time even after the upcoming test',()=>{
  const recovery={...registered,planning:{...registered.planning,deadline:'2026-11-11'}};
  const calendar={...DEFAULT_CALENDAR,events:[{...DEFAULT_CALENDAR.events[0],day:'2026-11-13',rounds}]};

@@ -4,7 +4,7 @@ import {mkdir,mkdtemp,readdir,readFile,rm,rmdir,writeFile} from 'node:fs/promise
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {activeStudyCycles,DEFAULT_CALENDAR,studyCycles} from '../../src/planning/events';
-import {bookedScheduleMinutes} from '../../src/planning/gantt-display';
+import {bookedScheduleMinutes,visibleTutorSteps} from '../../src/planning/gantt-display';
 import {addDays,type PlanningTask} from '../../src/planning/model';
 import {replanCapacities} from '../../src/planning/schedule-capacity';
 export {replanCapacities} from '../../src/planning/schedule-capacity';
@@ -143,14 +143,12 @@ const minutesOf=(steps:readonly {minutes:number}[])=>steps.reduce((sum,step)=>su
 const conditionalOf=(steps:readonly TutorEstimate[])=>minutesOf(steps.filter(step=>step.conditional));
 function retainedPrefix(option:TutorOption,booked:Record<string,number>,limits:Record<string,number>){
  const old=option.old?.tutor;
- if(!old||old.scope!==option.scope||option.wbs&&!old.wbs)return [];
+ if(!old||old.scope!==option.scope)return [];
  const phases=[...new Set(old.steps.map(step=>step.phase))];
  if(phases.some((phase,index)=>phase!==option.phaseEstimates[index]?.phase))return [];
  for(const phase of phases){
   const pinned=old.steps.filter(step=>step.phase===phase),target=option.phaseEstimates.find(step=>step.phase===phase)!;
-  const total=minutesOf(pinned);
-  if(total>target.minutes||phase!==phases.at(-1)&&total!==target.minutes||
-     pinned.some(step=>step.conditional!==target.conditional||step.day<option.earliestDay||option.deadline&&step.day>option.deadline||
+  if(pinned.some(step=>step.conditional!==target.conditional||step.day<option.earliestDay||option.deadline&&step.day>option.deadline||
       option.testDays.includes(step.day)||
       option.retryDay&&(phase==='review'||phase==='check')&&step.day<=option.retryDay||
       (booked[step.day]??0)>(limits[step.day]??0)))return [];
@@ -293,13 +291,22 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
   }));
   const scope=workload.scope?.label.slice(0,200)??null;
   if(!phases.length&&!wbs&&!old?.tutor?.steps.length&&!old?.tutor?.remaining?.length){row.reason='retained';continue;}
+  const earliestDay=[today,startDay,state.deferredDay&&addDays(state.deferredDay,1)].filter((day):day is string=>!!day).sort().at(-1)!;
+  const option:TutorOption={item,old,deadline,testDays,retryDay:state.retryDay,earliestDay,started:phases[0]!=='exercise',phaseEstimates,scope,steps:[],kept:[],row,wbs};
+  option.kept=retainedPrefix(option,booked,limits);
+  // A new estimate must not undo a future booking or split off work before a later phase already booked.
+  const latestPinnedPhase=option.kept.at(-1)?.phase;
+  const latestPinnedIndex=phaseEstimates.findIndex(phase=>phase.phase===latestPinnedPhase);
+  for(const [index,phase] of phaseEstimates.entries()){
+   if(index>latestPinnedIndex)break;
+   const pinnedMinutes=minutesOf(option.kept.filter(step=>step.phase===phase.phase));
+   const canSplit=phase.phase==='exercise'||phase.phase==='correction';
+   phase.minutes=index===latestPinnedIndex&&canSplit?Math.max(pinnedMinutes,phase.minutes):pinnedMinutes;
+  }
   const neededMinutes=minutesOf(phaseEstimates),neededConditionalMinutes=conditionalOf(phaseEstimates);
   Object.assign(row,{deadline,recoveryDeadline,startDay,deadlineReview:tutorDeadlineReview(task,current,item,calendar),
    neededMinutes,neededRequiredMinutes:neededMinutes-neededConditionalMinutes,neededConditionalMinutes,
    remainingRequiredMinutes:neededMinutes-neededConditionalMinutes,remainingConditionalMinutes:neededConditionalMinutes,remaining:phaseEstimates});
-  const earliestDay=[today,startDay,state.deferredDay&&addDays(state.deferredDay,1)].filter((day):day is string=>!!day).sort().at(-1)!;
-  const option:TutorOption={item,old,deadline,testDays,retryDay:state.retryDay,earliestDay,started:phases[0]!=='exercise',phaseEstimates,scope,steps:[],kept:[],row,wbs};
-  option.kept=retainedPrefix(option,booked,limits);
   if(recoveryDeadline){
    const remaining=phaseEstimates.map(phase=>({...phase,minutes:phase.minutes-minutesOf(option.kept.filter(step=>step.phase===phase.phase))}))
     .filter(phase=>phase.minutes>0);
@@ -315,9 +322,10 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
   (a.wbs?.priority??'P4').localeCompare(b.wbs?.priority??'P4')||(a.wbs?.targetDay??'9999').localeCompare(b.wbs?.targetDay??'9999')||
   Number(b.started)-Number(a.started)||a.item.taskId.localeCompare(b.item.taskId));
  const free=Object.fromEntries(Object.entries(limits).map(([day,limit])=>[day,limit-(booked[day]??0)]));
- // Release obsolete tutor reservations before prioritizing new work. Keep manual bookings intact.
- for(const option of candidates)if(!option.kept.length){
-  for(const slot of option.old?.tutor?.steps??[])if(Object.hasOwn(free,slot.day))free[slot.day]+=slot.minutes;
+ // Release only obsolete reservations that were included in the daily total.
+ const liveById=new Map(live.map(task=>[task.id,task]));
+ for(const {kept,old} of candidates)if(!kept.length&&old){
+  for(const slot of visibleTutorSteps(liveById.get(old.taskId)!,old))if(Object.hasOwn(free,slot.day))free[slot.day]+=slot.minutes;
  }
  const pendingMinutes=candidates.reduce((sum,option)=>sum+Math.max(0,minutesOf(option.phaseEstimates)-minutesOf(option.kept)),0);
  let openMinutes=0;
