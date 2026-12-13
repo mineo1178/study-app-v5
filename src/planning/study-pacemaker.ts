@@ -19,10 +19,9 @@ const isCycleDay = (day: string, cycle: ReturnType<typeof cycleDays>) =>
   (!cycle.startDay || day >= cycle.startDay) && !cycle.testDays.includes(day);
 
 export function tutorAgenda(tasks: PlanningTask[], plan: LearningSchedule | null, today: string, calendar: EventCalendar = DEFAULT_CALENDAR) {
-  const items = new Map(plan?.items.map(item => [item.taskId, item]));
   return tasks.flatMap(task => {
-    const item = items.get(task.id);
-    if (!item?.tutor || item.tutor.wbs?.calculation || task.status === 'completed') return [];
+    const item = displayItem(task, plan);
+    if (!item.tutor || item.tutor.wbs?.calculation || task.status === 'completed') return [];
     const state = tutorWorkflow(task);
     const cycle = cycleDays(task, item, calendar);
     const steps = visibleTutorSteps(task, item).filter(step => isCycleDay(step.day, cycle));
@@ -90,7 +89,7 @@ export function todayTutorFocus(
     const todayStep = timeline?.get(task.id)?.steps.find(step =>
       step.day === today && step.phase === phase && !step.conditional && step.kind !== 'recovery');
     if (!part || part.phase !== phase || part.conditional || part.from > today || part.until < today ||
-        !canRecommend(state, today) || timeline && !todayStep ||
+        !canRecommend(state, today) || timeline && !todayStep && !day.confirmed ||
         row.fixed.some(step => step.phase === phase && step.day >= today)) return [];
     return [{ task, phase, minutes: todayStep?.minutes ?? part.minutes, instruction: todayStep?.instruction ?? part.instruction,
       priority: row.priority, deadline: row.deadline, targetDay: row.targetDay, nearTest: nearTests.has(task.unit) }];
@@ -105,10 +104,11 @@ export function todayTutorFocus(
   const required: typeof candidates = [], optional: (typeof candidates[number]&{needsTime:boolean})[] = [];
   let room = Math.max(0, (day.saved ?? 0) - day.booked - day.spent - calculationMinutes);
   for (const entry of candidates) {
-    const minutes = base.filter(step => step.taskId === entry.task.id && step.phase === entry.phase)
+    const baseMinutes = base.filter(step => step.taskId === entry.task.id && step.phase === entry.phase)
       .reduce((total, step) => total + step.minutes, 0);
+    const minutes = baseMinutes || (day.confirmed ? entry.minutes : 0);
     const fits = minutes > 0 && minutes <= room;
-    if (fits && required.length + requiredCount < 4) {
+    if (fits && entry.priority !== 'P3' && required.length + requiredCount < 4) {
       required.push({ ...entry, minutes });
       room -= minutes;
       continue;
@@ -159,8 +159,17 @@ export function todayStudyChoices(tasks: PlanningTask[], plan: LearningSchedule 
   const next = agenda.filter(entry=>entry.membership.verified).flatMap(entry => entry.steps.filter(step => step.day > today).map(step => ({
     task: entry.task, day: step.day, phase: step.phase, minutes: tutorMinutesOn(entry.steps, step.day, step.phase),
   }))).sort((a, b) => a.day.localeCompare(b.day))[0];
-  const reviewTomorrow = candidates.find(({ state, deadline }) => !pendingRecoveryDeadline(deadline, today) && retryLater(state, today))?.task;
-  const deferred = candidates.some(({ state, deadline }) => !pendingRecoveryDeadline(deadline, today) && state.phases.length > 0 && state.deferredDay === today);
+  // Saved understanding checks and postponements can be reported even when
+  // the worksheet has no verified cycle or another task already has a booking.
+  const feedback = tasks.flatMap(task => {
+    if (task.status === 'completed' || isCalculationTask(task)) return [];
+    const state = tutorWorkflow(task);
+    if (!state.phases.length || !retryLater(state, today) && state.deferredDay !== today) return [];
+    const deadline = tutorDeadlines(task, plan, displayItem(task, plan), calendar)[0];
+    return pendingRecoveryDeadline(deadline, today) ? [] : [{ task, state }];
+  });
+  const reviewTomorrow = feedback.find(({ state }) => retryLater(state, today))?.task;
+  const deferred = feedback.some(({ state }) => state.deferredDay === today);
   const recoveryWaiting = agenda.some(({state,deadline,membership})=>membership.verified&&state.phases.length&&pendingRecoveryDeadline(deadline,today)) ||
     candidates.some(({ deadline }) => pendingRecoveryDeadline(deadline, today));
   return { due, manual, carryover, recommendations, next, reviewTomorrow, deferred, recoveryWaiting };

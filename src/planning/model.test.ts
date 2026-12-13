@@ -77,6 +77,10 @@ describe("target time evidence", () => {
     expect(targetAverage([row],"a",row.taskLabel,"redo")).toMatchObject({seconds:300,count:0,provisional:true});
     expect(targetAverage([{...row,practice:true}],"a",row.taskLabel,"first").count).toBe(0);
   });
+  it("keeps short and capped calculation entries out of time estimates", () => {
+    expect(targetAverage([row, {...row,elapsedSeconds:2}, {...row,elapsedSeconds:14400},
+      {...row,elapsedSeconds:5700,targetSeconds:300}], "a", row.taskLabel, "first")).toMatchObject({seconds:60,count:1});
+  });
   it("filters generic study records by grading, mode, units, and operation checks", () => {
     expect(studyTargetAverage([{duration:90,graded:true,attemptType:"first",units:5},{duration:999,graded:false,attemptType:"first",units:5}],"first",5)).toMatchObject({seconds:90,count:1});
     expect(studyTargetAverage([{duration:90,graded:true,attemptType:"redo",units:5}],"first",5).provisional).toBe(true);

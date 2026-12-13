@@ -60,6 +60,45 @@ describe('independent tutor WBS',()=>{
   expect(()=>parseSchedule(JSON.stringify({...candidate,wbsItems:[{...wbs,deadline:today}]}))).toThrow('WBS');
   expect(()=>mergeTutorSchedule({...input,candidate,tasks:[live(task,now)]})).toThrow('取得時点');
  });
+ it('archives only the explicitly listed deleted legacy WBS during a complete first migration',()=>{
+  const {input}=fixture(),current={...scheduleFixture(),planId:AUTO_SCHEDULE_ID};
+  const removed=record('deleted'),replacement=record('registered');
+  current.items.push(removed.wbs);
+  const baseVersion=current.planId+'--r'+current.revision;
+  const candidate=parseSchedule(JSON.stringify({...input.candidate,baseVersion,items:[],capacities:{},
+   wbsItems:[record(scheduleTask.id).wbs,replacement.wbs],archiveDeletedWbs:[removed.task.id]}));
+  const deletedTasks=new Map([[removed.task.id,removed.task]]);
+  const args={...input,current,candidate,tasks:[live(),live(replacement.task)],
+   source:{...input.source,baseVersion},deletedTasks};
+  const result=mergeTutorSchedule(args);
+  expect(result.archived).toEqual([removed.task.id]);
+  expect(result.plan?.items).toEqual([current.items[0]]);
+  expect(result.plan?.wbsItems?.map(row=>row.taskId)).toEqual([scheduleTask.id,replacement.task.id]);
+  expect(result.plan?.archiveDeletedWbs).toBeUndefined();
+  expect(mergeTutorSchedule({...args,previous:result.state,current:result.plan}).plan).toBeNull();
+  expect(()=>mergeTutorSchedule({...args,deletedTasks:new Map()})).toThrow('削除を確認');
+  expect(()=>mergeTutorSchedule({...args,tasks:[...args.tasks,live(record('another-active').task)]})).toThrow('全有効課題');
+  const dated={...removed.wbs,endDay:today};
+  expect(()=>mergeTutorSchedule({...args,current:{...current,items:[current.items[0],dated]}})).toThrow('削除を確認');
+  const yesterday='2026-11-01';
+  const future={...removed.wbs,tutor:{...removed.wbs.tutor!,steps:[{day:today,phase:'exercise' as const,minutes:2,estimated:true,conditional:false}]}};
+  expect(()=>mergeTutorSchedule({...args,current:{...current,items:[current.items[0],future]}})).toThrow('削除を確認');
+  const historical={...future,tutor:{...future.tutor,steps:[{...future.tutor.steps[0],day:yesterday}]}};
+  expect(mergeTutorSchedule({...args,current:{...current,items:[current.items[0],historical]}}).plan?.items).toEqual([current.items[0]]);
+ });
+ it('reconciles a deleted WBS on replay, leaves other work in place and then makes no further plan',()=>{
+  const {input}=fixture();
+  const registered=record('live-registered');
+  const incoming={...input.candidate,items:[],capacities:{},wbsItems:[registered.wbs]};
+  const adopted=mergeTutorSchedule({...input,candidate:incoming,tasks:[live(),live(registered.task)]});
+  expect(adopted.plan?.wbsItems).toEqual([registered.wbs]);
+  const removal={...input,candidate:incoming,previous:adopted.state,current:adopted.plan,
+   tasks:[live()],deletedTasks:new Map([[registered.task.id,registered.task]])};
+  const updated=mergeTutorSchedule(removal);
+  expect(updated.plan?.items).toEqual(adopted.plan?.items);
+  expect(updated.plan?.wbsItems).toEqual([]);
+  expect(mergeTutorSchedule({...removal,current:updated.plan,previous:updated.state}).plan).toBeNull();
+ });
  it('releases a finished tutor phase in the capacity calculation while retaining its published date',()=>{
   const {task,wbs}=record('finished-exercise');
   const formal={...wbs,tutor:{...wbs.tutor,steps:[

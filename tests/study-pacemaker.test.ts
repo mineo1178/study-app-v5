@@ -83,6 +83,24 @@ describe('today’s attainable and optional tutor work', () => {
     const examProjection = projectTutorDates(tasks, plan, exam, {});
     expect(todayTutorFocus(examProjection, calendar, exam, new Set(), 0, 0)).toEqual({ required: [], optional: [] });
   });
+
+  it('uses confirmed remaining time with a small formal booking, without a pre-rendered draft marker', () => {
+    const booked = focusTask('booked');
+    const grading = focusTask('new-grading', { exerciseAt: now });
+    const routine = focusTask('routine', { assessment: { at: now, count: 0, questions: [] } });
+    const plan = { ...scheduleFixture(), calendar, capacities: { [tomorrow]: 30 },
+      items: [{ ...step(booked, 'exercise', tomorrow), tutor: {
+        ...step(booked, 'exercise', tomorrow).tutor,
+        steps: [{ ...step(booked, 'exercise', tomorrow).tutor.steps[0], minutes: 2 }],
+      } }, wbsItem(grading), wbsItem(routine, 'P3')] };
+    const tasks = [booked, grading, routine];
+    const projected = projectTutorDates(tasks, plan, tomorrow, { [tomorrow]: 30 });
+    const choices = todayTutorFocus(projected, calendar, tomorrow, new Set([booked.id]), 1, 5, new Map());
+    expect(choices.required).toMatchObject([{ task: { id: grading.id }, phase: 'grading' }]);
+    expect(choices.optional).toMatchObject([{ task: { id: routine.id }, phase: 'check', needsTime: false }]);
+    const paused = projectTutorDates(tasks, plan, tomorrow, { [tomorrow]: 0 });
+    expect(todayTutorFocus(paused, calendar, tomorrow, new Set([booked.id]), 1, 0)).toEqual({ required: [], optional: [] });
+  });
 });
 
 describe('study plan when no work is scheduled today', () => {

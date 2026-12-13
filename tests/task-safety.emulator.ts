@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { deleteApp, initializeApp } from 'firebase/app';
-import { connectFirestoreEmulator, deleteDoc, doc, getDocFromServer, getFirestore, increment, serverTimestamp, setDoc, terminate, updateDoc, writeBatch } from 'firebase/firestore';
+import { connectFirestoreEmulator, deleteDoc, disableNetwork, doc, enableNetwork, getDocFromServer, getDocsFromServer, getFirestore, increment, query, serverTimestamp, setDoc, terminate, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { seedFamily } from './emulator-admin';
-import { archiveTasks, createTasksSafely, restoreTask, taskUpdateBase, updateTaskSafely } from '../src/task-safety';
+import { archiveTasks, createTasksSafely, restoreTask, taskRegistryGeneration, taskRegistryRef, taskUpdateBase, updateTaskSafely } from '../src/task-safety';
+import { saveScheduleSyncState, scheduleSyncRef } from '../src/planning/schedule-repository';
+import type { ScheduleSyncState } from '../src/planning/schedule-sync-state';
 import { commitStudySessionOperation } from '../src/study-session';
 import { collection } from 'firebase/firestore';
 const endpoint = process.env.FIRESTORE_EMULATOR_HOST;
@@ -77,6 +79,49 @@ describe('account-scoped atomic backups, audited soft deletion and safe sync', (
     await expect(createTasksSafely(one.db, family, [{ ...task, id: 'sync' }, { ...task, id: 'never-created' }], () => true)).rejects.toThrow(/taskId/);
     expect((await getDocFromServer(ref('never-created'))).exists()).toBe(false);
     await expect(setDoc(ref('sync'), { ...task, history: [] })).rejects.toMatchObject({ code: 'permission-denied' });
+  });
+  it('admits just one curriculum from two devices, permits individual additions and keeps deleted IDs archived', async () => {
+    const unit = '第16回';
+    const curriculum = (prefix: string) => Array.from({ length: 8 }, (_, i) => ({ ...task, id: prefix + i, unit }));
+    const first = curriculum('first-'), second = curriculum('second-');
+    const registration = { exclusiveUnit: unit, retry: true };
+    const claim = await Promise.allSettled([
+      createTasksSafely(one.db, family, first, scope.active, registration),
+      createTasksSafely(bob.db, family, second, scope.active, registration),
+    ]);
+    expect(claim.filter(row => row.status === 'fulfilled')).toHaveLength(1);
+    const accepted = claim[0].status === 'fulfilled' ? first : second;
+    const rejected = accepted === first ? second : first;
+    const sameRound = query(collection(one.db, 'families', family, 'tasks'), where('unit', '==', unit));
+    expect((await getDocsFromServer(sameRound)).docs.map(row => row.id).sort()).toEqual(accepted.map(row => row.id).sort());
+    const replay = await createTasksSafely(two.db, family, accepted, scope.active, registration);
+    expect(replay.map(row => row.id)).toEqual(accepted.map(row => row.id));
+    await archiveTasks(scope, accepted.map(row => row.id), accepted.length, 'archived-curriculum');
+    await expect(createTasksSafely(one.db, family, rejected, scope.active, registration)).rejects.toThrow(/登録済み/);
+    await createTasksSafely(two.db, family, [{ ...task, id: 'individual', unit }], scope.active, { retry: true });
+    expect((await read('individual')).unit).toBe(unit);
+  }, 20000);
+  it('allows the same input to be retried after an offline registration', async () => {
+    const unit = '第17回', expected = { ...task, unit, id: 'retry-offline' };
+    const registration = { exclusiveUnit: unit, retry: true };
+    await disableNetwork(one.db);
+    try {
+      await expect(createTasksSafely(one.db, family, [expected], scope.active, registration)).rejects.toMatchObject({ code: 'unavailable' });
+    } finally {
+      await enableNetwork(one.db);
+    }
+    expect(await createTasksSafely(one.db, family, [expected], scope.active, registration)).toEqual([expected]);
+  });
+  it('rejects synchronization based on a task snapshot taken before another device registered work', async () => {
+    const registry = taskRegistryRef(one.db, family);
+    const generation = taskRegistryGeneration((await getDocFromServer(registry)).data());
+    await createTasksSafely(two.db, family, [{ ...task, id: 'after-sync-read' }], scope.active);
+    const next: ScheduleSyncState = { schemaVersion: 1, status: 'pending', versionId: null, syncedAt: null,
+      unplaced: 0, waiting: 0, conflicts: 0, reasons: [], source: null, appliedTaskIds: [], waitingTaskIds: [] };
+    const owner = { uid: scope.uid, active: scope.active, binding: 'a'.repeat(64) };
+    const fence = { previous: null, pointer: null, next, capacities: null, taskGeneration: generation, taskDigests: new Map() };
+    await expect(saveScheduleSyncState(one.db, family, owner, fence)).rejects.toThrow(/同期中/);
+    expect((await getDocFromServer(scheduleSyncRef(one.db, family, scope.uid))).exists()).toBe(false);
   });
   it('isolates accounts and does not let archived tasks start timers or replay history', async () => {
     await expect(getDocFromServer(doc(bob.db, 'families', family, 'taskArchives', 'alice', 'entries', 'guard'))).rejects.toMatchObject({ code: 'permission-denied' });

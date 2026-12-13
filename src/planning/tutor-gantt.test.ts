@@ -3,6 +3,7 @@ import {scheduleFixture,scheduleTask} from '../../tests/schedule-fixture';
 import type {CalculationAttempt} from '../daily-calculation';
 import {DEFAULT_CALENDAR} from './events';
 import {ganttRows,taskCounts} from './gantt-grid';
+import {displayItem,visibleTutorSteps} from './gantt-display';
 import {emptyPlan,type PlanningTask} from './model';
 import {oldItem} from './official-schedule';
 import type {ScheduleItem} from './schedule';
@@ -140,4 +141,23 @@ it('keeps unverified calculation references limited to first attempts and correc
  const result=project([calc],[saved]);
  expect(result.membership.get(calc.id)?.verified).toBe(false);
  expect(result.byTask.get(calc.id)?.steps.map(step=>[step.day,step.phase])).toEqual([[start,'exercise'],[end,'correction']]);
+});
+
+it('uses independent WBS for guidance and strictly preserves the dated booking',()=>{
+ const live=task('two-sources'),stable='2026-12-02',original=item(live,today,deadline,[hint('grading',deadline,8)]);
+ original.tutor!.steps=[{phase:'exercise',day:stable,minutes:9,conditional:false,estimated:true}];
+ const newWbs=item(live,stable,deadline,[{...hint('exercise',stable,14),instruction:'新しい演習範囲'}]);
+ newWbs.tutor!.scope='新しい範囲';
+ newWbs.tutor!.remaining=[{phase:'grading',minutes:5,conditional:false,estimated:true}];
+ const plan={...scheduleFixture(),items:[original],wbsItems:[newWbs],calendar};
+ const snapshot=structuredClone(plan);
+ const merged=displayItem(live,plan);
+ expect(merged.tutor).toMatchObject({steps:original.tutor!.steps,scope:'新しい範囲',remaining:newWbs.tutor!.remaining,wbs:newWbs.tutor!.wbs});
+ expect(visibleTutorSteps(live,merged)).toEqual(original.tutor!.steps);
+ const gantt=tutorGantt([live],plan,today,projectTutorDates([live],plan,today,{},calendar),calendar,{});
+ expect(gantt.byTask.get(live.id)?.wbs).toEqual(newWbs.tutor!.wbs);
+ expect(ganttDayWork(gantt,plan).get(live.id)?.get(stable)?.formal).toMatchObject([{phase:'exercise',minutes:9}]);
+ expect(displayItem(live,{...plan,wbsItems:[{...newWbs,title:'旧課題'}]}).tutor).toEqual(original.tutor);
+ expect(displayItem({...live,title:'別課題'},plan).tutor).toBeUndefined();
+ expect(plan).toEqual(snapshot);
 });

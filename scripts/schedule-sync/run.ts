@@ -14,6 +14,7 @@ import {openScheduleAuth} from './auth';
 import {publishReady,readReady,writeJsonAtomic} from './manifest';
 import {detectReplan,handleReplan,replanSnapshot,trackedReplanRounds,tutorInput,validateTutorPlan,type PriorReport} from './replan';
 import {reconcileWbs} from './wbs';
+import {taskRegistryGeneration,taskRegistryRef} from '../../src/task-safety';
 
 type Config={project:string;family:string;uid:string;apiKey:string;integrationRoot:string;calendarFile?:string;wbsFile?:string;wbsObservedAt?:string};
 type TaskStamp={name:string;createTime:string;updateTime:string;fields?:{_writeVersion?:{integerValue?:string}}};
@@ -31,9 +32,9 @@ async function localJson<T>(path:string):Promise<T|null>{
  catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return null;throw error;}
 }
 
-async function activeTasks(db:Firestore,family:string){
+async function activeTasks(db:Firestore,family:string,includeDeleted=false){
  return (await getDocsFromServer(collection(db,'families',family,'tasks'))).docs
-  .filter(s=>!s.data()._deletion).map(s=>({id:s.id,raw:s.data() as LiveTask}));
+  .filter(s=>includeDeleted||!s.data()._deletion).map(s=>({id:s.id,raw:s.data() as LiveTask}));
 }
 
 async function taskStamps(config:Config,idToken:string){
@@ -85,9 +86,11 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
    console.log('対象アカウントで接続しました。採用状態を読めることを確認しました。');
    return;
   }
-  const [head,status,capacity,ledger]=await Promise.all([
+  const registryRef=taskRegistryRef(db,family);
+  const [head,status,capacity,ledger,registry]=await Promise.all([
    getDocFromServer(root),getDocFromServer(scheduleSyncRef(db,family,uid)),
    getDocFromServer(scheduleCapacityRef(db,family,uid)),getDocFromServer(doc(root,'ledgers',AUTO_SCHEDULE_ID)),
+   getDocFromServer(registryRef),
   ]);
   const pointer=head.data() as SchedulePointer|undefined,rawState=status.data();
   if(rawState&&!isScheduleSyncState(rawState))throw Error('本番同期状態の形式が不正です。');
@@ -99,7 +102,9 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
    throw Error('現在の採用計画・digest・認証アカウントが一致しません。');
   }
   const now=Date.now(),today=getJstDay(now);
-  const [rows,stamps]=await Promise.all([activeTasks(db,family),taskStamps(config,await user.getIdToken())]);
+  const [allRows,stamps]=await Promise.all([activeTasks(db,family,true),taskStamps(config,await user.getIdToken())]);
+  const rows=allRows.filter(row=>!row.raw._deletion),deletedRows=new Map(allRows.filter(row=>row.raw._deletion).map(row=>[row.id,row.raw]));
+  const deletedTasks=new Map([...deletedRows].map(([id,raw])=>[id,{...raw,id,history:raw.history??[]}]));
   const tasks=recordedTasks(rows,stamps),rawTasks=new Map(rows.map(r=>[r.id,r.raw]));
   const calendar=await readCalendar(config);
   const wbsRaw=config.wbsFile?await readFile(config.wbsFile,'utf8'):null;
@@ -110,7 +115,7 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
     schemaVersion:1,status:'pending',syncedAt:previous?.syncedAt??null,versionId:pointer?.versionId??null,
     unplaced:previous?.unplaced??0,waiting:0,conflicts:0,reasons:['公開済み計画の更新待ち'],
     source:null,appliedTaskIds:[],waitingTaskIds:[],
-   },capacities:capacity.data()??null,taskDigests:new Map(),
+   },capacities:capacity.data()??null,taskDigests:new Map(),taskGeneration:taskRegistryGeneration(registry.data()),
   };
   let result:ReturnType<typeof mergeTutorSchedule>|undefined;
   let ready:Awaited<ReturnType<typeof readReady>>=null;
@@ -119,7 +124,7 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
   try{
    ready=await readReady(config.integrationRoot,now);
    if(ready){
-    result=mergeTutorSchedule({...ready,current,previous,tasks,binding:owner.binding,now,today,
+    result=mergeTutorSchedule({...ready,current,previous,tasks,deletedTasks,binding:owner.binding,now,today,
      calendar,confirmedCapacities:confirmedCapacities(capacity.data()?.capacities),autoRevision:Number(ledger.data()?.revision??0),
      targetRounds:ready.manifest.rounds});
    }
@@ -137,7 +142,7 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
   const newlyRegistered=snapshot.filter(r=>priorReport?.snapshot?!oldSnapshots.has(r.taskId):r.createdAt>(ready?.observedAt??now));
   const previousRounds=new Set(priorReport?.snapshot?.map(r=>r.unit)??snapshot.filter(r=>!newlyRegistered.includes(r)).map(r=>r.unit));
   const newRounds=[...new Set(newlyRegistered.map(r=>r.unit))].filter(unit=>!previousRounds.has(unit));
-  const replanEvents=detectReplan(snapshot,priorReport,newlyRegistered,newRounds);
+  const replanEvents=detectReplan(snapshot,priorReport,newlyRegistered,newRounds,now);
   const taskHashes=()=>Object.fromEntries(rows.map(r=>[r.id,hash(r.raw)]));
   let productionWrites=0;
   if(result){
@@ -146,8 +151,19 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
     const auditId=result.plan.planId+'--r'+result.plan.revision+'-'+now;
     const before={at:new Date(now).toISOString(),pointer:pointer??null,taskHashes:taskHashes()};
     await writeJsonAtomic(resolve(stateDir,auditId+'.before.json'),before);
-    fence.taskDigests=new Map([...result.plan.items,...result.wbsChanged].map(i=>[i.taskId,canonical(rawTasks.get(i.taskId))]));
-    try{await importSchedule(db,family,owner,result.plan,fence);}
+    fence.taskDigests=new Map([...rawTasks].map(([id,task])=>[id,canonical(task)]));
+    fence.archivedTaskDigests=new Map(result.archived.map(id=>[id,canonical(deletedRows.get(id))]));
+    try{
+     const [freshStamps,freshReady,freshCalendar,freshWbs]=await Promise.all([
+      taskStamps(config,await user.getIdToken()),readReady(config.integrationRoot),readCalendar(config),
+      config.wbsFile?readFile(config.wbsFile,'utf8'):null,
+     ]);
+     if(getJstDay(Date.now())!==today||hash([...freshStamps].sort())!==hash([...stamps].sort())||
+        canonical(freshReady?.manifest)!==canonical(ready?.manifest)||canonical(calendar)!==canonical(freshCalendar)||wbsRaw!==freshWbs){
+      throw Error('同期中に課題またはWBSが更新されました。最新状態から再照合してください。');
+     }
+     await importSchedule(db,family,owner,result.plan,fence);
+    }
     catch(error){
      const details=error instanceof Error?error.message.replace(/[\r\n]+/g,' ').replace(/[A-Za-z0-9_-]{70,}/g,'[ID]').slice(0,220):'';
      await writeJsonAtomic(resolve(stateDir,'LAST_TRANSACTION_ERROR.json'),{at:new Date().toISOString(),code:errorCode(error),details});
@@ -169,7 +185,7 @@ async function synchronize(config:Config,stateDir:string,mode:string,tutorCli?:s
   const tracked=await trackedReplanRounds(stateDir,priorReport,replanEvents);
   const replanRounds=[...new Set([...tracked,...tasks.map(({task})=>task.unit)])].sort();
   const replanInput={current:productionWrites===4?result!.plan:current,previous:result?.state??previous,
-    tasks,calendar,wbs:wbs?.plans,binding:owner.binding,today,observedAt:now,confirmedCapacities:confirmedCapacities(capacity.data()?.capacities),
+    tasks,deletedTasks,calendar,wbs:wbs?.plans,binding:owner.binding,today,observedAt:now,confirmedCapacities:confirmedCapacities(capacity.data()?.capacities),
     autoRevision:Math.max(Number(ledger.data()?.revision??0),productionWrites===4?result?.plan?.revision??0:0)};
   const evaluation=tutorInput(replanInput,replanRounds);
   const checkedWbs=!apply&&wbs&&(evaluation.placements.length>0||evaluation.calendarChanged)

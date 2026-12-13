@@ -1,5 +1,6 @@
 import { doc, runTransaction, type Firestore,type Transaction } from 'firebase/firestore';
 import { taskWriteVersion, retryTaskWrite } from '../task-write';
+import { taskRegistryGeneration, taskRegistryRef } from '../task-safety';
 import { actualOf,canonical,parseSchedule,scheduleDigest,scheduleErrors,scheduleMergeErrors,stageImportConflicts,type LearningSchedule,type ScheduleActual } from './schedule';
 import type { PlanningTask } from './model';
 import {isScheduleSyncState,type ScheduleSyncState} from './schedule-sync-state';
@@ -10,13 +11,16 @@ export const scheduleSyncRef=(db:Firestore,family:string,uid:string)=>doc(schedu
 export const scheduleCapacityRef=(db:Firestore,family:string,uid:string)=>doc(db,'families',family,'studyPlanning',uid);
 export type ScheduleSyncFence={
  pointer:SchedulePointer|null; previous:ScheduleSyncState|null; next:ScheduleSyncState;
- capacities:unknown; taskDigests:ReadonlyMap<string,string>;
+ capacities:unknown; taskDigests:ReadonlyMap<string,string>; archivedTaskDigests?:ReadonlyMap<string,string>;
+ taskGeneration?:number;
 };
 const changedDuringSync=()=>Error('同期中に計画・課題・学習可能時間が更新されました。最新状態から再照合してください。');
 async function syncStateRefInTransaction(tx:Transaction,db:Firestore,family:string,uid:string,fence:ScheduleSyncFence){
  const ref=scheduleSyncRef(db,family,uid);
- const [prior,capacity]=await Promise.all([tx.get(ref),tx.get(scheduleCapacityRef(db,family,uid))]);
- if(canonical(prior.data()??null)!==canonical(fence.previous)||canonical(capacity.data()??null)!==canonical(fence.capacities)){
+ const [prior,capacity,registry]=await Promise.all([tx.get(ref),tx.get(scheduleCapacityRef(db,family,uid)),
+  fence.taskGeneration===undefined?null:tx.get(taskRegistryRef(db,family))]);
+ if(canonical(prior.data()??null)!==canonical(fence.previous)||canonical(capacity.data()??null)!==canonical(fence.capacities)||
+    registry&&taskRegistryGeneration(registry.data())!==fence.taskGeneration){
   throw changedDuringSync();
  }
  if(!isScheduleSyncState(fence.next))throw Error('同期状態の形式が不正です。');
@@ -34,11 +38,12 @@ export async function saveScheduleSyncState(db:Firestore,family:string,owner:Sch
 export function assertScheduleRevision(plan:LearningSchedule,digest:string,ledger:{revision:number;digest:string}|undefined){if(!ledger)return;if(plan.revision<ledger.revision)throw new Error('旧revisionは取り込めません。ローカルの計画ファイルを更新してください。');if(plan.revision===ledger.revision&&digest!==ledger.digest)throw new Error('同じrevisionの内容が変更されています。revisionを増やしてください。');}
 export async function importSchedule(db:Firestore,family:string,owner:ScheduleOwner,input:LearningSchedule,sync?:ScheduleSyncFence){
  const incoming=parseSchedule(JSON.stringify(input)),versionId=incoming.planId+'--r'+incoming.revision;
+ if(incoming.archiveDeletedWbs)throw Error('削除済みWBSの整理は同期候補の照合を経てください。');
  if(!!incoming.sync!==!!sync)throw Error('自動同期の取込経路が一致しません。');
  if(!owner.active())throw new Error('利用者が切り替わりました。');
  const commit=()=>runTransaction(db,async tx=>{
   const root=scheduleRoot(db,family,owner.uid),version=doc(root,'plans',versionId),ledger=doc(root,'ledgers',incoming.planId);
-  const taskIds=sync?[...sync.taskDigests.keys()]:incoming.items.map(i=>i.taskId);
+  const taskIds=sync?[...sync.taskDigests.keys(),...sync.archivedTaskDigests?.keys()??[]]:incoming.items.map(i=>i.taskId);
   const [pointer,existing,watermark,...snapshots]=await Promise.all([
    tx.get(root),tx.get(version),tx.get(ledger),...taskIds.map(id=>tx.get(doc(db,'families',family,'tasks',id)))
   ]);
@@ -47,9 +52,17 @@ export async function importSchedule(db:Firestore,family:string,owner:ScheduleOw
   const tasks=live.map(s=>({...s.data(),id:s.id,history:s.data()?.history??[]}) as PlanningTask);
   let syncRef:ReturnType<typeof scheduleSyncRef>|undefined;
   let previousPlan:LearningSchedule|null=null;
+  const archived=new Map<string,PlanningTask>();
   if(sync){
    if(canonical(pointer.data()??null)!==canonical(sync.pointer)||sync.next.versionId!==versionId||
      live.length!==sync.taskDigests.size||live.some(s=>canonical(s.data())!==sync.taskDigests.get(s.id)))throw changedDuringSync();
+   for(const snapshot of snapshots){
+    const expected=sync.archivedTaskDigests?.get(snapshot.id);
+    if(expected===undefined)continue;
+    const data=snapshot.data();
+    if(!data?._deletion||canonical(data)!==expected)throw changedDuringSync();
+    archived.set(snapshot.id,{...data,id:snapshot.id,history:data.history??[]} as PlanningTask);
+   }
    syncRef=await syncStateRefInTransaction(tx,db,family,owner.uid,sync);
    if(sync.pointer){
     const previous=await tx.get(doc(root,'plans',sync.pointer.versionId));
@@ -67,7 +80,7 @@ export async function importSchedule(db:Firestore,family:string,owner:ScheduleOw
    throw Error('家庭教師WBSの更新には自動同期を使用してください。');
   const plan=!sync&&previousPlan?.wbsItems?parseSchedule(JSON.stringify({...incoming,wbsItems:previousPlan.wbsItems})):incoming;
   const digest=await scheduleDigest(plan);
-  const errors=sync?scheduleMergeErrors(plan,tasks,previousPlan,owner.binding):scheduleErrors(plan,tasks,owner.binding);
+  const errors=sync?scheduleMergeErrors(plan,tasks,previousPlan,owner.binding,archived):scheduleErrors(plan,tasks,owner.binding);
   if(errors.length)throw new Error(errors.join('\n'));
   assertScheduleRevision(plan,digest,watermark.exists()?watermark.data() as {revision:number;digest:string}:undefined);
   if(existing.exists()){

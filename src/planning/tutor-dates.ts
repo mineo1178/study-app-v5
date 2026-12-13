@@ -7,7 +7,7 @@ import type {LearningSchedule,ScheduleItem} from './schedule';
 import {tutorStudyWindow} from './schedule-sync';
 import {tutorCorrectionMinutes,tutorWorkflow,type TutorEstimate,type TutorStep} from './tutor-workflow';
 import {remainingWbsParts,wbsEarliestDay} from './tutor-wbs-days';
-import {workloadEvidence} from './workload';
+import {usableEstimateHistory,workloadEvidence} from './workload';
 
 const sum=(steps:readonly {minutes:number}[])=>steps.reduce((n,step)=>n+step.minutes,0);
 const byDay=(a:string,b:string)=>a.localeCompare(b);
@@ -37,8 +37,7 @@ function taskDraftParts(task:PlanningTask,item:ScheduleItem,all:PlanningTask[],p
  const saved=[...tutor?.steps??[],...tutor?.remaining??[]];
  const evidence=workloadEvidence(task,item.ranges,all,plan);
  const time=evidence.time;
- const session=task.history.findLast(entry=>!entry.operationCheck&&entry.reviewStatus!=='pending'&&
-   entry.attemptType!=='redo'&&entry.duration>0);
+ const session=task.history.findLast(entry=>usableEstimateHistory(entry)&&entry.attemptType!=='redo');
  const exerciseReference=time?.kind==='registered'?time.minutes:time?.firstSeconds?time.firstSeconds/60:
   session?session.duration/60:evidence.scope?.units?evidence.scope.units*2:null;
  const parts:WorkPart[]=[];

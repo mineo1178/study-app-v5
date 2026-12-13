@@ -33,6 +33,7 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, prov
   if (task.status === 'completed') return null;
   if (plan.wbs?.calculation) return <section className="sheet-tutor-instructions" aria-label="家庭教師からの指示">
     <h4>毎日計算 {task.title}</h4>
+    <p>WBSの見込み {plan.wbs.startDay} 〜 {plan.wbs.targetDay}</p>
     <ul>{plan.wbs.hints.filter(hint => !day || hint.day === day).map(hint =>
       <li key={hint.day+hint.phase}>{hint.day} {tutorPhaseNames[hint.phase]} 約{hint.minutes}分。{hint.instruction}</li>)}</ul>
     {onOpen && <button type="button" onClick={onOpen}>毎日計算を開く</button>}
@@ -85,6 +86,7 @@ export function TutorInstructions({ task, plan, day, today, onOpen, onSave, prov
     {!guided && <>
       <p>{task.materialName} ／ {task.title}</p>
       <p>範囲 {plan.scope ?? '未確認'}</p>
+      {plan.wbs && <p>WBSの見込み {plan.wbs.startDay} 〜 {plan.wbs.targetDay}{!plan.wbs.hints.length && ' ／ 工程日・指示は未登録'}</p>}
       {scheduled.length > 0 && <p>配置済みの残工程 {scheduled[0].day} 〜 {scheduled.at(-1)!.day}</p>}
       {plan.recoveryDeadline && <p className="sheet-deadline-badge sheet-deadline-overdue">期限後の回復予定（確定期限 {plan.recoveryDeadline}）</p>}
     </>}

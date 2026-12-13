@@ -14,19 +14,19 @@ import {canonical,isWbsOnlyItem,materialKey,parseSchedule,registeredWbs,type Lea
 import {holdCyclePlanning} from '../../src/planning/study-cycle';
 import {mergeTutorSchedule,RECOVERY_WAITING,tutorDeadlineReview,tutorDeadlines,tutorStudyWindow} from '../../src/planning/schedule-sync';
 import {remainingWbsParts,wbsEarliestDay} from '../../src/planning/tutor-wbs-days';
-import {workloadEvidence} from '../../src/planning/workload';
+import {addsRegisteredRanges,usableEstimateHistory,workloadEvidence} from '../../src/planning/workload';
 import {tutorWorkflow,type TutorEstimate,type TutorPhase,type TutorPlan,type TutorStep,type TutorWbs} from '../../src/planning/tutor-workflow';
 import {SUBJECTS} from '../../src/review/model';
 import {publishReady,writeJsonAtomic} from './manifest';
 
 type Snapshot={taskId:string;unit:string;status:PlanningTask['status'];createdAt:number;updatedAt:number;progressDigest?:string;workloadDigest?:string;overdueDay?:string|null};
 export type PriorReport={snapshot?:Snapshot[];newlyRegistered?:Snapshot[];changedTasks?:Snapshot[];newRounds?:string[];replanEvents?:ReplanEvent[];replanRounds?:string[]};
-export type ReplanEvent={kind:'round_added'|'task_added'|'completed'|'progress_changed'|'workload_changed'|'overdue';unit:string;taskId:string;at:number;deadline?:string};
+export type ReplanEvent={kind:'round_added'|'task_added'|'task_deleted'|'completed'|'progress_changed'|'workload_changed'|'overdue';unit:string;taskId:string;at:number;deadline?:string};
 type RequestStatus='requested'|'running'|'no_safe_plan'|'cli_failed'|'failed'|'published';
 type Request={id:string;observedAt:string;events:ReplanEvent[];baseVersion:string|null;status:RequestStatus;reason?:string;revision?:number;
  rounds:string[];eligibleTasks:number;capacityDays:number;placeable:number;cliStarted:boolean;phaseCounts?:Partial<Record<TutorPhase,number>>};
 type MergeInput=Parameters<typeof mergeTutorSchedule>[0];
-type ReplanInput=Pick<MergeInput,'current'|'previous'|'autoRevision'|'tasks'|'binding'|'today'|'confirmedCapacities'|'observedAt'|'calendar'> & {wbs?:Map<string,TutorWbs>};
+type ReplanInput=Pick<MergeInput,'current'|'previous'|'autoRevision'|'tasks'|'deletedTasks'|'binding'|'today'|'confirmedCapacities'|'observedAt'|'calendar'> & {wbs?:Map<string,TutorWbs>};
 type Placement={task:number;days:string[]};
 type CapacityReason='capacity'|'deadline-capacity'|'fragmentation';
 type UnplacedReason=CapacityReason|'overdue'|'protected'|'other'|'placeable'|'retained'|'partial';
@@ -43,12 +43,16 @@ export function replanSnapshot(task:PlanningTask,current:LearningSchedule|null,i
  overdueDay:task.status!=='completed'&&deadline&&deadline<today?deadline:null};
 }
 
-export function detectReplan(snapshot:Snapshot[],prior:PriorReport|null,newlyRegistered:Snapshot[],newRounds:string[]){
+export function detectReplan(snapshot:Snapshot[],prior:PriorReport|null,newlyRegistered:Snapshot[],newRounds:string[],observedAt=0){
  const old=new Map(prior?.snapshot?.map(r=>[r.taskId,r]));
  const added=new Set([...newlyRegistered,...(!prior?.replanEvents?prior?.newlyRegistered??[]:[])].map(r=>r.taskId));
  const changed=new Set(!prior?.replanEvents?prior?.changedTasks?.map(r=>r.taskId):[]);
  const rounds=new Set([...newRounds,...(!prior?.replanEvents?prior?.newRounds??[]:[])]);
  const events:ReplanEvent[]=[];
+ const active=new Set(snapshot.map(row=>row.taskId));
+ if(observedAt)for(const row of old.values())if(!active.has(row.taskId)){
+  events.push({kind:'task_deleted',taskId:row.taskId,unit:row.unit,at:observedAt});
+ }
  for(const row of [...snapshot].sort((a,b)=>a.createdAt-b.createdAt||a.taskId.localeCompare(b.taskId))){
   const before=old.get(row.taskId);
   const {taskId,unit}=row;
@@ -130,6 +134,7 @@ type TutorDiagnostic={
  startDay?:string|null;deadlineReview?:string;neededRequiredMinutes?:number;neededConditionalMinutes?:number;
  remainingRequiredMinutes?:number;remainingConditionalMinutes?:number;
  remaining:TutorEstimate[];pendingReason?:CapacityReason;recoveryWaiting?:string;
+ bookingConflict?:{days:{day:string;shortfall:number}[];reason:string};
 };
 type TutorOption={
  item:ScheduleItem;old?:ScheduleItem;deadline:string|null;retryDay:string|null;earliestDay:string;started:boolean;
@@ -141,25 +146,24 @@ type TutorOption={
 
 const minutesOf=(steps:readonly {minutes:number}[])=>steps.reduce((sum,step)=>sum+step.minutes,0);
 const conditionalOf=(steps:readonly TutorEstimate[])=>minutesOf(steps.filter(step=>step.conditional));
-function retainedPrefix(option:TutorOption,booked:Record<string,number>,limits:Record<string,number>){
- const old=option.old?.tutor;
- if(!old||old.scope!==option.scope)return [];
- const phases=[...new Set(old.steps.map(step=>step.phase))];
- if(phases.some((phase,index)=>phase!==option.phaseEstimates[index]?.phase))return [];
- for(const phase of phases){
-  const pinned=old.steps.filter(step=>step.phase===phase),target=option.phaseEstimates.find(step=>step.phase===phase)!;
-  if(pinned.some(step=>step.conditional!==target.conditional||step.day<option.earliestDay||option.deadline&&step.day>option.deadline||
-      option.testDays.includes(step.day)||
-      option.retryDay&&(phase==='review'||phase==='check')&&step.day<=option.retryDay||
-      (booked[step.day]??0)>(limits[step.day]??0)))return [];
+function retainedPrefix(option:TutorOption,slots:TutorStep[]){
+ const kept:TutorStep[]=[];
+ let phaseIndex=-1;
+ for(const slot of slots){
+  if(option.phaseEstimates[phaseIndex]?.phase!==slot.phase){
+   if(option.phaseEstimates[phaseIndex+1]?.phase!==slot.phase)break;
+   phaseIndex++;
+  }
+  kept.push(slot);
  }
- return old.steps;
+ return kept;
 }
+const scopeKey=(scope:string)=>scope.normalize('NFKC').toLowerCase().replace(/\s+/gu,'').replace(/[〜～~–—−]/gu,'-');
 
 function durations(task:PlanningTask,phase:TutorPhase,count:number|null,workload:ReturnType<typeof workloadEvidence>){
  const {scope,time}=workload;
  const difficult=/(?:ADVANCE|発展|応用|アドバンス)/i.test([task.materialName,task.title].join(' '));
- const history=task.history.filter(h=>!h.operationCheck&&h.reviewStatus!=='pending'&&h.attemptType==='redo'&&h.duration>=30);
+ const history=task.history.filter(h=>usableEstimateHistory(h)&&h.attemptType==='redo');
  const sampled=history.findLast(h=>h.units&&h.units>0);
  switch(phase){
   case 'exercise':return Math.min(1440,Math.max(1,Math.ceil(
@@ -183,10 +187,12 @@ function enrollWbs(input:ReplanInput,rounds:Set<string>){
  const live=input.tasks.map(entry=>entry.task);
  return input.tasks.flatMap(({task,updatedAt}):ScheduleItem[]=>{
   if(!rounds.has(task.unit)||already.has(task.id)||updatedAt>input.observedAt||!Object.hasOwn(SUBJECTS,task.subject))return [];
-  const base=oldItem(task),state=tutorWorkflow(task),calculation=isCalculationTask(task);
   const cycle=[cycles.current,cycles.next].find(row=>row?.unit===task.unit);
-  const startDay=cycle?.start&&cycle.start>input.today?cycle.start:input.today;
-  const targetDay=cycle?.end&&cycle.end>=startDay?cycle.end:startDay;
+  // Opening the WBS registry must not backfill unrelated historical rounds.
+  if(!cycle)return [];
+  const base=oldItem(task),state=tutorWorkflow(task),calculation=isCalculationTask(task);
+  const startDay=cycle.start&&cycle.start>input.today?cycle.start:input.today;
+  const targetDay=cycle.end;
   const workload=workloadEvidence(task,base.ranges,live,input.current);
   const remaining=(calculation||task.status==='completed'?[]:state.phases).map(phase=>({
    phase,minutes:durations(task,phase,state.count,workload),estimated:true,conditional:phase==='correction'&&state.count===null,
@@ -199,7 +205,7 @@ function enrollWbs(input:ReplanInput,rounds:Set<string>){
 }
 
 function placePhases(option:TutorOption,free:Record<string,number>){
- const wbs=option.wbs?.hints.length?option.wbs:option.old?.tutor?.wbs??option.wbs;
+ const wbs=option.wbs;
  const earliest=wbsEarliestDay(option.kept.at(-1)?.day??option.earliestDay,wbs?.startDay,option.deadline);
  const days=Object.keys(free).filter(day=>(!option.deadline||day<=option.deadline)&&day>=earliest&&!option.testDays.includes(day));
  const availableMinutes=days.reduce((sum,day)=>sum+Math.max(0,Math.floor(free[day])),0);
@@ -256,14 +262,17 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
  const calendarChanged=!!input.wbs&&!!current&&!!input.calendar&&canonical(current.calendar)!==canonical(input.calendar);
  const diagnostics:TutorDiagnostic[]=[];
  const candidates:TutorOption[]=[];
- const booked=bookedScheduleMinutes(live,adopted.values());
+ const liveIds=new Set(live.map(task=>task.id));
+ const booked=bookedScheduleMinutes(live,[...adopted.values()].filter(item=>liveIds.has(item.taskId)));
  // One year is the schedule format's capacity-key limit. The published plan still records only used dates.
  const limits=replanCapacities(today,current?.capacities??{},confirmedCapacities,input.wbs?14:366);
  for(const {task,updatedAt} of tasks){
   if(!target.has(task.unit))continue;
   const old=adopted.get(task.id),item=old??oldItem(task),state=tutorWorkflow(task);
   if(task.status==='completed'&&!old?.tutor?.steps.length&&!old?.tutor?.remaining?.length)continue;
-  const workload=workloadEvidence(task,item.ranges.length?item.ranges:oldItem(task).ranges,live,current);
+  const liveRanges=oldItem(task).ranges,oldRanges=old?.ranges??[];
+  const registeredExtension=state.phases[0]==='exercise'&&addsRegisteredRanges(oldRanges,liveRanges);
+  const workload=workloadEvidence(task,item.ranges.length&&!registeredExtension?item.ranges:liveRanges,live,current);
   const row:TutorDiagnostic={taskId:task.id,unit:task.unit,reason:'capacity',workload,deadline:null,recoveryDeadline:null,neededMinutes:0,availableMinutes:0,remaining:[]};
   diagnostics.push(row);
   if(task.isRunning||(task.currentDuration??0)>0){row.reason='protected';continue;}
@@ -271,7 +280,7 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
    row.reason='other';continue;
   }
   const freshWbs=task.status==='completed'?undefined:input.wbs?.get(task.id);
-  const priorWbs=task.status==='completed'?undefined:old?.tutor?.wbs??registeredWbs(task,current)?.tutor?.wbs;
+  const priorWbs=task.status==='completed'?undefined:registeredWbs(task,current)?.tutor?.wbs??old?.tutor?.wbs;
   // A newer result invalidates old time estimates, but confirmed WBS dates can still guide the live phases.
   const wbs=freshWbs&&!freshWbs.hints.length&&priorWbs?.hints.length?
    {...freshWbs,hints:priorWbs.hints}:freshWbs??priorWbs;
@@ -293,7 +302,26 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
   if(!phases.length&&!wbs&&!old?.tutor?.steps.length&&!old?.tutor?.remaining?.length){row.reason='retained';continue;}
   const earliestDay=[today,startDay,state.deferredDay&&addDays(state.deferredDay,1)].filter((day):day is string=>!!day).sort().at(-1)!;
   const option:TutorOption={item,old,deadline,testDays,retryDay:state.retryDay,earliestDay,started:phases[0]!=='exercise',phaseEstimates,scope,steps:[],kept:[],row,wbs};
-  option.kept=retainedPrefix(option,booked,limits);
+  const pendingBookings=old?visibleTutorSteps(task,old).filter(step=>step.day>=today):[];
+  const valid=pendingBookings.filter(step=>step.day>=earliestDay&&
+   (!deadline||step.day<=deadline)&&!testDays.includes(step.day));
+  option.kept=retainedPrefix(option,valid);
+  const scopeExtended=registeredExtension&&pendingBookings.every(step=>step.phase==='exercise');
+  const scopeChanged=!scopeExtended&&(!!(old?.tutor?.scope&&scope&&scopeKey(old.tutor.scope)!==scopeKey(scope))||
+   oldRanges.length>0&&liveRanges.length>0&&
+   (oldRanges.length!==liveRanges.length||liveRanges.some(range=>!oldRanges.some(prior=>prior.id===range.id&&prior.units===range.units))));
+  const fullDays=[...new Set(valid.map(step=>step.day))].flatMap(day=>{
+   const limit=confirmedCapacities[day]??current?.capacities[day]??limits[day]??0;
+   return booked[day]>limit?[{day,shortfall:booked[day]-limit}]:[];
+  });
+  if(pendingBookings.length&&(pendingBookings.length!==valid.length||scopeChanged||fullDays.length||option.kept.length!==valid.length)){
+   Object.assign(row,{deadline,startDay,reason:'protected',remaining:phaseEstimates,
+    neededMinutes:minutesOf(phaseEstimates),availableMinutes:0,
+    bookingConflict:{days:fullDays,reason:pendingBookings.length!==valid.length?'既存の予約を保持。期限・イベント・延期日の競合を確認':
+     scopeChanged?'学習範囲が変わったため、既存の予約と追加範囲を確認':
+     fullDays.length?'既存の予約を保持。確定・採用済み学習枠が不足':'既存の予約前に必要な工程を実施できる日を確認'}});
+   continue;
+  }
   // A new estimate must not undo a future booking or split off work before a later phase already booked.
   const latestPinnedPhase=option.kept.at(-1)?.phase;
   const latestPinnedIndex=phaseEstimates.findIndex(phase=>phase.phase===latestPinnedPhase);
@@ -322,10 +350,15 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
   (a.wbs?.priority??'P4').localeCompare(b.wbs?.priority??'P4')||(a.wbs?.targetDay??'9999').localeCompare(b.wbs?.targetDay??'9999')||
   Number(b.started)-Number(a.started)||a.item.taskId.localeCompare(b.item.taskId));
  const free=Object.fromEntries(Object.entries(limits).map(([day,limit])=>[day,limit-(booked[day]??0)]));
- // Release only obsolete reservations that were included in the daily total.
+ // Release only reservations that will be replaced, including an obsolete suffix.
  const liveById=new Map(live.map(task=>[task.id,task]));
- for(const {kept,old} of candidates)if(!kept.length&&old){
-  for(const slot of visibleTutorSteps(liveById.get(old.taskId)!,old))if(Object.hasOwn(free,slot.day))free[slot.day]+=slot.minutes;
+ for(const {kept,old} of candidates)if(old){
+  const retained=[...kept];
+  for(const slot of visibleTutorSteps(liveById.get(old.taskId)!,old)){
+   const index=retained.findIndex(step=>canonical(step)===canonical(slot));
+   if(index>=0)retained.splice(index,1);
+   else if(Object.hasOwn(free,slot.day))free[slot.day]+=slot.minutes;
+  }
  }
  const pendingMinutes=candidates.reduce((sum,option)=>sum+Math.max(0,minutesOf(option.phaseEstimates)-minutesOf(option.kept)),0);
  let openMinutes=0;
@@ -368,7 +401,8 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
  const capacities=Object.fromEntries(Object.entries(limits).filter(([day])=>day<=lastDay&&Object.hasOwn(free,day)));
  // Remove the replaced slots before validating the CLI's aggregate dates.
  const replacements=new Map(options.map(option=>[option.item.taskId,option.kept]));
- const retained=[...adopted.values()].map(item=>replacements.has(item.taskId)?{...item,tutor:{scope:null,steps:replacements.get(item.taskId)!}}:item);
+ const retained=[...adopted.values()].filter(item=>liveIds.has(item.taskId))
+  .map(item=>replacements.has(item.taskId)?{...item,tutor:{scope:null,steps:replacements.get(item.taskId)!}}:item);
  const reserved=bookedScheduleMinutes(live,retained);
  // A new tutor record copies previously saved task ranges, so those are already included above.
  const available=Object.fromEntries(Object.entries(capacities).map(([day,limit])=>[day,limit-(reserved[day]??0)]));
@@ -391,7 +425,7 @@ export function validateTutorPlan(input:ReplanInput,available:ReturnType<typeof 
   if(!row||!Number.isInteger(row.task)||!options[row.task]||selected.has(row.task)||Object.keys(row).length!==2)throw Error('家庭教師の課題番号が不正です。');
   selected.add(row.task);
   const option=options[row.task],{item,deadline,steps,retryDay,kept}=option;
-  const wbs=option.wbs?.hints.length?option.wbs:option.old?.tutor?.wbs;
+  const wbs=option.wbs;
   const wbsDays=wbs?.hints.length?available.placements[row.task].days:[];
   if(!Array.isArray(row.days)||row.days.length!==steps.length||row.days.some((day:unknown,index:number)=>
    typeof day!=='string'||!Object.hasOwn(capacities,day)||deadline&&day>deadline||option.testDays.includes(day)||day<(kept.at(-1)?.day??option.earliestDay)||index>0&&day<row.days[index-1]||

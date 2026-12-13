@@ -137,7 +137,7 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, timeline, today, capac
 
   const draftCard = ({ task, phase, minutes, instruction, needsTime }: typeof focus[number]&{needsTime?:boolean}) =>
     <StudyCard key={task.id} task={task} phase={phase} minutes={minutes}
-      notes={[instruction,needsTime?'追加の時間が必要です。':undefined].filter((note):note is string=>!!note)} onOpen={() => onOpen(task.id, true)} />;
+      notes={['追加候補',instruction,needsTime?'追加の時間が必要です。':undefined].filter((note):note is string=>!!note)} onOpen={() => onOpen(task.id, true)} />;
 
   return <section className="child-study today-study-plan" aria-label="今日の学習プラン">
     <header className="child-heading">
@@ -148,7 +148,7 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, timeline, today, capac
     {unconfirmed && <p role="status">同期を確認中です。ここには確認済みの学習記録を反映しています。</p>}
     {paused && <p className="child-finished">今日はお休みです。</p>}
     {!paused && !hasToday && !fallbackReady && <p role="status">今日の予定を確認しています…</p>}
-    {(required.length > 0 || manual.length > 0 || !paused && (calculation || focus.length > 0)) && <section aria-label="今日の予定" className="today-study-group">
+    {(required.length > 0 || manual.length > 0 || !paused && calculation) && <section aria-label="今日の予定" className="today-study-group">
         <h3>必須</h3>
         {capacityForToday !== undefined && requiredMinutes > capacityForToday &&
           <p role="status">時間が足りなければ、上から進めて残りは次の学習に回そう。</p>}
@@ -161,10 +161,13 @@ export function TodayStudyPlan({ tasks, plan, tutorDates, timeline, today, capac
             {calculation.hints.map(hint => <p key={hint.phase}>{tutorPhaseNames[hint.phase]} 約{hint.minutes}分。{hint.instruction}</p>)}
             <button type="button" className="child-start" onClick={() => onOpen(calculation.task.id)}>毎日計算を開く</button>
           </li>}
-          {!paused && focus.map(draftCard)}
         </ol>
       </section>}
     {!paused && <>
+      {focus.length > 0 && <section aria-label="空き時間の学習候補" className="today-study-group">
+        <h3>空き時間におすすめ</h3>
+        <ol className="child-cards today-study-list">{focus.map(draftCard)}</ol>
+      </section>}
       {(required.length > 0 || focus.length > 0) &&
         <p className="today-study-origin">途中で終えるときは、課題を開いて時間を保存し「今日はここまで」を押しましょう。</p>}
       {fallbackReady && !focus.length && !optionalDrafts.length && nextDraft && <section aria-label="次の仮日程" className="today-study-group">

@@ -4,6 +4,7 @@ import { TodayStudyPlan } from "./components/TodayStudyPlan";
 import { projectTutorDates } from "./planning/tutor-dates";
 import { tutorGantt } from "./planning/tutor-gantt";
 import { DEFAULT_CALENDAR } from "./planning/events";
+import { displayItem } from "./planning/gantt-display";
 import { usePlanningCalculation } from "./planning/use-planning-calculation";
 import { planOf } from "./planning/model";
 import { saveTaskPlan } from "./planning/repository";
@@ -859,6 +860,35 @@ const ConfirmModal = ({ isOpen, onClose, onConfirm, title, message }: any) => {
   );
 };
 
+function useTaskRegistration() {
+  const pending = useRef(false);
+  const attempt = useRef<{ key: string; id: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(key: string, register: (id: string) => Promise<void>) {
+    if (pending.current) return false;
+    pending.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
+      await register(attempt.current.id);
+      attempt.current = null;
+      return true;
+    } catch (cause) {
+      const code = (cause as { code?: string })?.code;
+      setError(code === 'permission-denied' ? '課題を登録する権限を確認できませんでした。' :
+        code ? '通信に失敗しました。接続を確認し、同じ入力で再試行してください。' :
+          cause instanceof Error ? cause.message : '登録できませんでした。再試行してください。');
+      return false;
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
+  }
+  return { saving, error, submit };
+}
+
 const CreateUnitOverlay = ({
   isOpen,
   onClose,
@@ -866,9 +896,10 @@ const CreateUnitOverlay = ({
 }: {
   isOpen: boolean;
   onClose: () => void;
-  onCreate: (n: number) => void;
+  onCreate: (n: number, id: string) => Promise<void>;
 }) => {
   const [unitNumber, setUnitNumber] = useState("");
+  const { saving, error, submit } = useTaskRegistration();
   if (!isOpen) return null;
 
   return (
@@ -879,7 +910,7 @@ const CreateUnitOverlay = ({
             <Layers className="mr-2 md:mr-3 w-5 h-5 md:w-6 md:h-6 lg:w-7 lg:h-7 text-blue-600" />{" "}
             新しい回を追加
           </h3>
-          <button type="button" onClick={onClose} aria-label="新しい回の追加を閉じる" title="閉じる">
+          <button type="button" onClick={onClose} disabled={saving} aria-label="新しい回の追加を閉じる" title="閉じる">
             <X className="w-5 h-5 md:w-6 md:h-6 lg:w-7 lg:h-7 text-slate-400 hover:text-slate-600" />
           </button>
         </div>
@@ -894,6 +925,8 @@ const CreateUnitOverlay = ({
             <input
               type="number"
               value={unitNumber}
+              aria-label="回番号"
+              disabled={saving}
               onChange={(e) => setUnitNumber(e.target.value)}
               placeholder="?"
               className="w-24 md:w-28 lg:w-32 bg-white border-2 border-blue-100 rounded-xl md:rounded-2xl px-2 py-3 md:px-3 md:py-3 text-3xl md:text-4xl lg:text-5xl font-black text-center text-blue-600 focus:outline-none focus:border-blue-500"
@@ -904,32 +937,38 @@ const CreateUnitOverlay = ({
             </span>
           </div>
         </div>
+        {error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>}
         <button
           type="button"
-          onClick={() => {
-            if (parseInt(unitNumber) > 0) {
-              onCreate(parseInt(unitNumber));
+          onClick={async () => {
+            const n = Number(unitNumber);
+            if (Number.isSafeInteger(n) && n > 0 && await submit(String(n), id => onCreate(n, id))) {
               setUnitNumber("");
               onClose();
             }
           }}
-          disabled={!unitNumber}
+          disabled={saving || !Number.isSafeInteger(Number(unitNumber)) || Number(unitNumber) < 1}
           className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-bold py-4 md:py-4 lg:py-5 text-base md:text-lg lg:text-xl rounded-xl md:rounded-2xl shadow-lg active:scale-95 transition-all flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50"
         >
           <Zap
             className="w-5 h-5 md:w-5 md:h-5 lg:w-6 lg:h-6"
             fill="currentColor"
           />{" "}
-          カリキュラムを作成
+          {saving ? "保存を確認中…" : "カリキュラムを作成"}
         </button>
       </div>
     </div>
   );
 };
 
-const AddCustomTaskModal = ({ isOpen, onClose, onAdd }: any) => {
+const AddCustomTaskModal = ({ isOpen, onClose, onAdd }: {
+  isOpen: boolean;
+  onClose: () => void;
+  onAdd: (title: string, category: string, id: string) => Promise<void>;
+}) => {
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState("予習シリーズ");
+  const { saving, error, submit } = useTaskRegistration();
   if (!isOpen) return null;
 
   return (
@@ -939,7 +978,7 @@ const AddCustomTaskModal = ({ isOpen, onClose, onAdd }: any) => {
           <h3 className="text-lg md:text-2xl lg:text-3xl font-black text-slate-800">
             タスクを追加
           </h3>
-          <button type="button" onClick={onClose} aria-label="タスク追加を閉じる" title="閉じる">
+          <button type="button" onClick={onClose} disabled={saving} aria-label="タスク追加を閉じる" title="閉じる">
             <X className="w-5 h-5 md:w-6 md:h-6 lg:w-7 lg:h-7 text-slate-400 hover:text-slate-600" />
           </button>
         </div>
@@ -950,6 +989,7 @@ const AddCustomTaskModal = ({ isOpen, onClose, onAdd }: any) => {
             </label>
             <select
               value={category}
+              disabled={saving}
               onChange={(e) => setCategory(e.target.value)}
               className="w-full bg-slate-50 border rounded-xl md:rounded-2xl px-3 py-2 md:px-4 md:py-3 text-sm md:text-base lg:text-lg font-bold"
             >
@@ -969,26 +1009,28 @@ const AddCustomTaskModal = ({ isOpen, onClose, onAdd }: any) => {
             <input
               type="text"
               value={title}
+              disabled={saving}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="例: 追加問題..."
               className="w-full bg-slate-50 border rounded-xl md:rounded-2xl px-3 py-2 md:px-4 md:py-3 text-sm md:text-base lg:text-lg font-bold"
               autoFocus
             />
           </div>
+          {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
           <button
             type="button"
-            onClick={() => {
-              if (title) {
-                onAdd(title, category);
+            onClick={async () => {
+              const label = title.trim();
+              if (label && await submit(JSON.stringify([label, category]), id => onAdd(label, category, id))) {
                 setTitle("");
                 setCategory("予習シリーズ");
                 onClose();
               }
             }}
-            disabled={!title}
+            disabled={saving || !title.trim()}
             className="w-full bg-blue-600 text-white font-bold py-3 md:py-4 lg:py-5 text-base md:text-lg lg:text-xl rounded-xl md:rounded-2xl shadow-lg mt-2 md:mt-3"
           >
-            追加
+            {saving ? "保存を確認中…" : "追加"}
           </button>
         </div>
       </div>
@@ -1606,10 +1648,8 @@ const SubjectSection = ({
       <AddCustomTaskModal
         isOpen={isAddModalOpen}
         onClose={() => setAddModalOpen(false)}
-        unit={unit}
-        subject={subject}
-        onAdd={(title: string, category: string) =>
-          onAddCustomTask(unit, subject, title, category)
+        onAdd={(title, category, id) =>
+          onAddCustomTask(unit, subject, title, category, id)
         }
       />
     </div>
@@ -3359,7 +3399,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
     tutorDates, calendar, learningSchedule.confirmedCapacities, planningCalculation.attempts]);
   const detailTask = tasks.find(task => task.id === detailTaskId);
   const detailStudyTask = planningTasks.find(task => task.id === detailTaskId);
-  const savedDetailTutor = learningSchedule.plan?.items.find(item => item.taskId === detailTaskId)?.tutor;
+  const savedDetailTutor = detailStudyTask && displayItem(detailStudyTask, learningSchedule.plan).tutor;
   const detailTutor = savedDetailTutor?.wbs?.calculation ? undefined : savedDetailTutor ??
     (detailTask && (recommendedTaskId === detailTaskId || detailStudyTask?.planning?.tutorProgress) ? UNSCHEDULED_TUTOR_GUIDE : undefined);
   const detailTutorPhase = detailStudyTask && detailTutor && detailStudyTask.status !== "completed" ? tutorWorkflow(detailStudyTask).phases[0] : undefined;
@@ -4459,17 +4499,14 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
     [isSampleMode],
   );
 
-  const addUnitWithPresets = async (unitNumber: number) => {
+  const addUnitWithPresets = async (unitNumber: number, registrationId: string) => {
     const unitName = `第${unitNumber}回`;
     const newTasks: Task[] = [];
     (Object.keys(SUBJECT_CONFIG) as Subject[]).forEach((subject) => {
       CURRICULUM_PRESETS[subject as Subject].forEach((preset) => {
-        preset.items.forEach((item, index) => {
+        preset.items.forEach(item => {
           newTasks.push({
-            id:
-              Date.now().toString() +
-              Math.random().toString(36).substr(2, 9) +
-              index,
+            id: registrationId + "-" + newTasks.length,
             unit: unitName,
             subject: subject as Subject,
             category: preset.category,
@@ -4489,11 +4526,12 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
     });
 
     const dbInstance = getSafeDb();
-    if (!isSampleMode) {
-      if (!dbInstance || !session?.active()) throw Error('接続を確認してください。');
-      await createTasksSafely(dbInstance,FAMILY_ID,newTasks,()=>!!session?.active());
-    }
-    setTasks(prev=>[...newTasks,...prev]); setSelectedUnit(unitName);
+    if (isSampleMode && tasksRef.current.some(task => task.unit === unitName)) throw Error('この回は登録済みです。');
+    if (!isSampleMode && (!dbInstance || !session?.active())) throw Error('接続を確認してください。');
+    const saved = isSampleMode ? newTasks : await createTasksSafely(dbInstance!, FAMILY_ID, newTasks,
+      () => !!session?.active(), { exclusiveUnit: unitName, retry: true });
+    setTasks(prev => [...saved.filter(task => !prev.some(current => current.id === task.id)), ...prev]);
+    setSelectedUnit(unitName);
   };
 
   const deleteTasksSafely = async (ids:string[], bulk=false) => {
@@ -4519,9 +4557,10 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
     subject: Subject,
     title: string,
     category: string,
+    id: string,
   ) => {
     const newTask: Task = {
-      id: Date.now().toString(),
+      id,
       unit,
       subject,
       category,
@@ -4537,11 +4576,10 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
       createdAt: new Date().toISOString(),
     };
     const dbInstance = getSafeDb();
-    if (!isSampleMode) {
-      if(!dbInstance||!session?.active())throw Error('接続を確認してください。');
-      await createTasksSafely(dbInstance,FAMILY_ID,[newTask],()=>!!session?.active());
-    }
-    setTasks(prev=>[...prev,newTask]);
+    if (!isSampleMode && (!dbInstance || !session?.active())) throw Error('接続を確認してください。');
+    const [saved] = isSampleMode ? [newTask] : await createTasksSafely(dbInstance!, FAMILY_ID, [newTask],
+      () => !!session?.active(), { retry: true });
+    setTasks(prev => prev.some(task => task.id === saved.id) ? prev : [...prev, saved]);
   };
 
   const unitsWithTasks = useMemo(

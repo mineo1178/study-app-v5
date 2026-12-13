@@ -1,13 +1,13 @@
 import {confirmedStudyTests,DEFAULT_CALENDAR,type EventCalendar} from './events';
 import {cycleNotice,holdCyclePlanning,taskStudyCycle} from './study-cycle';
 import {tutorWorkflow} from './tutor-workflow';
-import {workloadEvidence} from './workload';
+import {addsRegisteredRanges,workloadEvidence} from './workload';
 import {bookedScheduleMinutes} from './gantt-display';
 import {prepareScheduleFile} from './import-file';
 import {validDay,type PlanningTask} from './model';
 import {oldItem} from './official-schedule';
 import {AUTO_SCHEDULE_ID,type ScheduleSyncState,type SyncDecision,type SyncSource} from './schedule-sync-state';
-import {actualOf,canonical,isWbsOnlyItem,matchesScheduleTask,type LearningSchedule,type ScheduleItem} from './schedule';
+import {actualOf,canonical,isArchivableDeletedTutorItem,isWbsOnlyItem,matchesScheduleTask,type LearningSchedule,type ScheduleItem} from './schedule';
 
 export type SyncTask={task:PlanningTask;createdAt:number;updatedAt:number};
 export type SyncClassification={
@@ -18,6 +18,7 @@ type SyncInput={
  candidate:LearningSchedule;source:SyncSource;observedAt:number;
  calendar?:EventCalendar;current:LearningSchedule|null;previous:ScheduleSyncState|null;autoRevision:number;
  tasks:SyncTask[];targetRounds:string[];confirmedCapacities:Record<string,number>;binding:string;today:string;now:number;
+ deletedTasks?:ReadonlyMap<string,PlanningTask>;
 };
 
 const versionId=(plan:LearningSchedule|null)=>plan?plan.planId+'--r'+plan.revision:null;
@@ -92,7 +93,8 @@ function heldReason(entry:SyncTask,item:ScheduleItem,old:ScheduleItem|undefined,
        state.retryDay&&(step.phase==='review'||step.phase==='check')&&step.day<=state.retryDay)){
    return '演習・採点・直し・理解確認の最新状態と一致しない';
   }
-  const ranges=base.ranges.length?base.ranges:oldItem(task).ranges;
+  const registered=oldItem(task).ranges;
+  const ranges=!base.ranges.length||state.phases[0]==='exercise'&&addsRegisteredRanges(base.ranges,registered)?registered:base.ranges;
   const expectedScope=workloadEvidence(task,ranges,input.tasks.map(entry=>entry.task),input.current).scope?.label.slice(0,200)??null;
   if(item.tutor.scope!==expectedScope)return '確認済みの学習範囲と一致しない';
  }
@@ -146,6 +148,38 @@ export function mergeTutorSchedule(input:SyncInput){
  const changed:ScheduleItem[]=[];
  const wbsChanged:ScheduleItem[]=[];
  const detached:ScheduleItem[]=[];
+ const archived=new Map<string,PlanningTask>();
+ let removedWbs=false;
+ for(const [id,item] of registry){
+  const deleted=input.deletedTasks?.get(id);
+  if(!deleted||live.has(id)||!matchesScheduleTask(item,deleted))continue;
+  archived.set(id,deleted);
+  registry.delete(id);
+  removedWbs=true;
+ }
+ // Retain an adopted booking in the revision history. Deletion releases its
+ // active capacity without making the previous booking an executable task.
+ for(const [id,item] of currentItems){
+  const deleted=input.deletedTasks?.get(id);
+  if(deleted&&!live.has(id)&&matchesScheduleTask(item,deleted))archived.set(id,deleted);
+ }
+ if(!replay&&candidate.archiveDeletedWbs){
+  const incoming=new Set(candidate.wbsItems?.map(item=>item.taskId));
+  if(current?.wbsItems?.length||candidate.items.length||Object.keys(candidate.capacities).length||candidate.calendar||
+     tasks.some(({task})=>input.targetRounds.includes(task.unit)&&!incoming.has(task.id))){
+   throw Error('削除済みWBSの整理には対象回の全有効課題を含む初回移行候補が必要です。');
+  }
+  for(const id of candidate.archiveDeletedWbs){
+   const old=currentItems.get(id),deleted=input.deletedTasks?.get(id);
+   if(!old||!deleted||live.has(id)||incoming.has(id)||!input.targetRounds.includes(old.unit)||
+      !isArchivableDeletedTutorItem(old,today)||!matchesScheduleTask(old,deleted)){
+    throw Error(id+'：削除を確認できる対象回のWBSまたは過去のみの家庭教師工程が必要です。');
+   }
+   archived.set(id,deleted);
+   nextItems.delete(id);
+   removedWbs=true;
+  }
+ }
  const classify=(i:Pick<ScheduleItem,'taskId'|'unit'|'title'>,kind:SyncClassification['kind'],outcome:SyncClassification['outcome'],reason:string)=>{
   classifications.push({taskId:i.taskId,unit:i.unit,title:i.title,kind,outcome,reason});
   if(outcome==='applied'||outcome==='waiting'||outcome==='held')decisions.push({taskId:i.taskId,kind:outcome,reason});
@@ -211,9 +245,9 @@ export function mergeTutorSchedule(input:SyncInput){
  const capacityChanged=canonical(capacities)!==canonical(oldCapacities)||
   canonical(confirmedCapacityDays)!==canonical(oldConfirmedDays);
  const calendarChanged=!!candidate.calendar&&canonical(current?.calendar)!==canonical(candidate.calendar);
- const savePlan=changed.length>0||wbsChanged.length>0||detached.length>0||!replay&&(calendarChanged||capacityOnly&&capacityChanged);
+ const savePlan=changed.length>0||wbsChanged.length>0||detached.length>0||removedWbs||!replay&&(calendarChanged||capacityOnly&&capacityChanged);
  if(savePlan){
-  const booked=bookedScheduleMinutes(tasks.map(entry=>entry.task),nextItems.values());
+  const booked=bookedScheduleMinutes(tasks.map(entry=>entry.task),[...nextItems.values()].filter(item=>!archived.has(item.taskId)));
   for(const day of capacityDays){
    if(!touchedDays.has(day)&&capacities[day]===oldCapacities[day])continue;
    const limit=capacities[day];
@@ -234,11 +268,11 @@ export function mergeTutorSchedule(input:SyncInput){
   baseVersion:currentVersion,generatedAt:new Date(now).toISOString(),accountBinding:binding,
   provisional:candidate.provisional||!!current?.provisional,notes:candidate.notes,gaps:candidate.gaps,
   scope,capacities,...(confirmedCapacityDays.length?{confirmedCapacityDays}:{}),items:[...nextItems.values()],
-  ...(registry.size?{wbsItems:[...registry.values()]}:{}),sync:{source,decisions},
+  ...(registry.size||current?.wbsItems?{wbsItems:[...registry.values()]}:{}),sync:{source,decisions},
   ...(candidate.calendar||current?.calendar?{calendar:candidate.calendar??current?.calendar}:{}),
   ...(current?.proposalImport?{proposalImport:current.proposalImport}:{}),
  }:null;
- const plan=merged?prepareScheduleFile(JSON.stringify(merged),tasks.map(e=>e.task),current,binding,true).plan:null;
+ const plan=merged?prepareScheduleFile(JSON.stringify(merged),tasks.map(e=>e.task),current,binding,true,archived).plan:null;
  const waiting=decisions.filter(d=>d.kind==='waiting'),held=decisions.filter(d=>d.kind==='held');
  const unplaced=classifications.filter(row=>{
   const task=live.get(row.taskId)?.task;
@@ -256,6 +290,6 @@ export function mergeTutorSchedule(input:SyncInput){
   const slots=item.tutor?.steps??Object.entries(item.dailyWork).map(([day,work])=>({day,minutes:work.minutes}));
   for(const {day,minutes} of slots)appliedMinutes[day]=(appliedMinutes[day]??0)+minutes;
  }
- return {plan,state,classifications,unplaced,changed,wbsChanged,detached,minutes:appliedMinutes};
+ return {plan,state,classifications,unplaced,changed,wbsChanged,detached,archived:[...archived.keys()],minutes:appliedMinutes};
 }
 import {isCalculationTask} from '../daily-calculation-view';

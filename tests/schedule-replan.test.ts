@@ -7,6 +7,8 @@ import {DEFAULT_CALENDAR} from '../src/planning/events';
 import {detectReplan,handleReplan,replanCapacities,replanSnapshot,trackedReplanRounds,tutorInput,validateTutorPlan} from '../scripts/schedule-sync/replan';
 import {publishReady,readReady,writeJsonAtomic} from '../scripts/schedule-sync/manifest';
 import {mergeTutorSchedule} from '../src/planning/schedule-sync';
+import {oldItem} from '../src/planning/official-schedule';
+import type {TutorStep} from '../src/planning/tutor-workflow';
 import {scheduleFixture,scheduleTask} from './schedule-fixture';
 
 const today='2026-11-12',now=Date.parse(today+'T04:00:00Z'),binding='a'.repeat(64);
@@ -17,12 +19,67 @@ const row={taskId:registered.id,unit:registered.unit,status:registered.status,cr
 const events=detectReplan([row],{snapshot:[]},[row],[row.unit]);
 const rounds=[registered.unit];
 
+it('retains the December 8 and 10 bookings across new estimates and scope spelling',()=>{
+ const today='2026-12-06',observedAt=Date.parse(today+'T09:00:00+09:00'),deadline='2026-12-10';
+ const task={...scheduleTask,id:'round15-japanese',unit:'第15回',subject:'japanese',title:'文章問題 問 1〜4',
+  planning:{...emptyPlan(),deadline}};
+ const slots:TutorStep[]=[
+  {phase:'exercise',day:'2026-12-08',minutes:16,conditional:false,estimated:true},
+  {phase:'grading',day:'2026-12-08',minutes:5,conditional:false,estimated:true},
+  {phase:'correction',day:deadline,minutes:6,conditional:true,estimated:true},
+  {phase:'check',day:deadline,minutes:4,conditional:false,estimated:true},
+ ];
+ const old={...oldItem(task),tutor:{scope:'文章問題　問１～４',steps:slots}};
+ const current={...scheduleFixture(),accountBinding:binding,items:[old],capacities:{'2026-12-08':25,[deadline]:40}};
+ const entry={task,createdAt:observedAt-10,updatedAt:observedAt-10};
+ const input={current,previous:null,autoRevision:0,binding,today,observedAt,confirmedCapacities:{},tasks:[entry]};
+ const view=tutorInput(input,[task.unit]);
+ expect(view.options[0]?.kept).toEqual(slots);
+ expect(view.options[0]?.steps).toEqual([]);
+ expect(view.diagnostics[0].remaining).toEqual([]);
+
+ const graded={...task,status:'in_progress' as const,planning:{...task.planning,tutorProgress:{
+  exerciseAt:observedAt-1000,assessment:{at:observedAt-500,count:2,questions:['1','3']},
+ }}};
+ const afterGrading=tutorInput({...input,tasks:[{...entry,task:graded}]},[task.unit]);
+ expect(afterGrading.options[0]?.kept).toEqual([{...slots[2],conditional:false},slots[3]]);
+ expect(afterGrading.options[0]?.steps).toEqual([]);
+ const perfect={...graded,planning:{...graded.planning,tutorProgress:{...graded.planning.tutorProgress,
+  assessment:{at:observedAt-500,count:0,questions:[]},
+ }}};
+ expect(tutorInput({...input,tasks:[{...entry,task:perfect}]},[task.unit]).options[0]?.kept).toEqual([slots[3]]);
+ expect(tutorInput({...input,tasks:[{...entry,task:{...task,status:'completed'}}]},[task.unit])
+  .options[0]?.kept).toEqual([]);
+
+ const full=tutorInput({...input,confirmedCapacities:{'2026-12-08':10}},[task.unit]);
+ expect(full.options).toEqual([]);
+ expect(full.diagnostics[0].bookingConflict?.days).toEqual([{day:'2026-12-08',shortfall:11}]);
+ const range={...registered.planning.ranges[0],id:'declared',label:task.title,units:4};
+ const expanded={...task,planning:{...task.planning,ranges:[range,{...range,id:'extra',label:'追加範囲',units:2}]}};
+ const withFormalRange={...current,items:[{...old,ranges:[{id:range.id,label:range.label,units:4,minutes:20,day:null}]}]};
+ const changed=tutorInput({...input,current:withFormalRange,tasks:[{...entry,task:expanded}]},[task.unit]);
+ expect(changed.options).toEqual([]);
+ expect(changed.diagnostics[0].bookingConflict?.reason).toContain('追加範囲');
+ const exerciseOnly={...withFormalRange,items:[{...withFormalRange.items[0],
+  tutor:{...old.tutor,steps:[slots[0]]}}]};
+ const extendedInput={...input,current:exerciseOnly,tasks:[{...entry,task:expanded}]};
+ const extended=tutorInput(extendedInput,[task.unit]);
+ expect(extended.options[0]?.kept).toEqual([slots[0]]);
+ expect(extended.options[0]?.scope).toContain('追加範囲');
+ expect(extended.diagnostics[0].workload.time?.minutes).toBe(40);
+});
+
 it('enrolls every new task in WBS without using zero-minute days or inventing scope',()=>{
  const current={...scheduleFixture(),accountBinding:binding,wbsItems:[]};
  const newTasks=Array.from({length:48},(_,i)=>({...scheduleTask,id:'round-16-'+i,unit:'第16回',isRunning:i===0}));
+ const today='2026-12-06',now=Date.parse(today+'T09:00:00+09:00');
+ const calendar={...DEFAULT_CALENDAR,events:['2026-12-04','2026-12-11','2026-12-18'].map((day,i)=>({
+  ...DEFAULT_CALENDAR.events[0],kind:'lesson' as const,eventId:'lesson-'+day,day,confirmed:true,
+  rounds:['第'+(15+i)+'回'],nextLessonFor:['第'+(14+i)+'回'],
+ }))};
  const input={current,previous:null,autoRevision:0,binding,today,observedAt:now,confirmedCapacities:{[today]:0},
-  tasks:[scheduleTask,...newTasks].map(task=>({task,createdAt:now-10,updatedAt:now-10}))};
- const evaluation=tutorInput(input,['第16回']);
+  tasks:[scheduleTask,...newTasks].map(task=>({task,createdAt:now-10,updatedAt:now-10})),calendar};
+ const evaluation=tutorInput(input,[scheduleTask.unit,'第16回']);
  expect(evaluation.placements).toEqual([]);
  const {candidate,targetRounds}=validateTutorPlan(input,evaluation,[],current.planId,2,now)!;
  expect(candidate.items).toEqual([]);
@@ -49,6 +106,9 @@ it('detects a new round and task, grading and correction changes, completion and
  expect(detectReplan([third],{snapshot:[second],replanEvents:[]},[],[]).map(e=>e.kind)).toEqual(['progress_changed']);
  expect(detectReplan([{...third,status:'completed',overdueDay:null}],{snapshot:[third],replanEvents:[]},[],[]).map(e=>e.kind)).toEqual(['completed']);
  expect(detectReplan([row],{snapshot:[row],newRounds:[row.unit],newlyRegistered:[row]},[],[])).toEqual(events);
+ const afterDeletion=detectReplan([row],{snapshot:[row,first],replanEvents:[]},[],[],now);
+ expect(afterDeletion).toEqual([{kind:'task_deleted',taskId:first.taskId,unit:first.unit,at:now}]);
+ expect(detectReplan([row],{snapshot:[row],replanEvents:afterDeletion},[],[],now+1)).toEqual([]);
 });
 
 it('publishes dated stages for a new round and leaves synchronization to the next run',async()=>{

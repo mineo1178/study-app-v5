@@ -7,6 +7,10 @@ export type WorkTime={kind:'registered'|'estimated';minutes:number|null;firstSec
 
 const validUnits=(units:number)=>Number.isFinite(units)&&units>=0.01&&units<=10000;
 const validMinutes=(minutes:number)=>Number.isFinite(minutes)&&minutes>=1&&minutes<=1440;
+export const addsRegisteredRanges=(saved:ScheduleRange[],registered:ScheduleRange[])=>
+ saved.length>0&&registered.length>saved.length&&saved.every(range=>registered.some(next=>
+  next.id===range.id&&next.units===range.units&&
+  next.label.normalize('NFKC').replace(/\s/g,'')===range.label.normalize('NFKC').replace(/\s/g,'')));
 
 function explicitScope(text:string,source:string):WorkScope|null{
  const normal=text.normalize('NFKC').trim();
@@ -38,8 +42,10 @@ function documentScope(task:PlanningTask,current:LearningSchedule|null):WorkScop
  return p.scope.pdfPages.length&&label.length<=150&&!/未確認|未定|要確認|候補/.test(p.scope.instructions)?{label,units:null,source}:null;
 }
 
-const usable=(task:PlanningTask,units:number)=>task.history.filter(h=>!h.operationCheck&&h.reviewStatus!=='pending'&&
- (h.graded===true||typeof h.score==='number'&&Number.isFinite(h.score))&&Number.isFinite(h.duration)&&h.duration>=30&&
+export const usableEstimateHistory=(h:PlanningTask['history'][number])=>
+ !h.operationCheck&&h.reviewStatus!=='pending'&&!h.reviewFlags?.length&&Number.isFinite(h.duration)&&h.duration>=30;
+const usable=(task:PlanningTask,units:number)=>task.history.filter(h=>usableEstimateHistory(h)&&
+ (h.graded===true||typeof h.score==='number'&&Number.isFinite(h.score))&&
  h.units===units&&(h.attemptType==='first'||h.attemptType==='redo'));
 
 export function workloadEvidence(task:PlanningTask,ranges:ScheduleRange[],tasks:PlanningTask[],current:LearningSchedule|null){

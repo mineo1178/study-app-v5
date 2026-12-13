@@ -3,11 +3,14 @@ import {liveQuestionMeasurement,questionActual,questionComparison} from './quest
 import { getJstDay } from '../review/model';
 import { difference,aggregate,validDay,makeBaseline,planOf,type PlanningTask } from './model';
 import { oldItem,taskIdentity } from './official-schedule';
-import { actualOf,registeredWbs,scheduleDaily,scheduleProgress,type LearningSchedule,type ScheduleItem } from './schedule';
+import { actualOf,matchesScheduleTask,registeredWbs,scheduleDaily,scheduleProgress,type LearningSchedule,type ScheduleItem } from './schedule';
 export function displayItem(task:PlanningTask,plan:LearningSchedule|null){
- const existing=oldItem(task),native=plan?.items.find(i=>i.taskId===task.id),wbs=registeredWbs(task,plan)?.tutor;
- if(!native)return wbs?{...existing,tutor:wbs}:existing;
- return {...native,tutor:native.tutor??wbs,ranges:native.ranges.length?native.ranges:existing.ranges,
+ const existing=oldItem(task),native=plan?.items.find(i=>i.taskId===task.id&&matchesScheduleTask(i,task));
+ const independent=registeredWbs(task,plan)?.tutor;
+ const tutor=independent?{...native?.tutor,steps:native?.tutor?.steps??[],
+  scope:independent.scope,remaining:independent.remaining,wbs:independent.wbs}:native?.tutor;
+ if(!native)return tutor?{...existing,tutor}:existing;
+ return {...native,tutor,ranges:native.ranges.length?native.ranges:existing.ranges,
   dailyWork:native.ranges.length?native.dailyWork:existing.dailyWork,
   baseline:task.planning?.targetRevisions?.some(r=>r.id===task.planning?.baseline?.id)?existing.baseline:native.baseline.targetDay||!existing.baseline.targetDay?native.baseline:existing.baseline};
 }

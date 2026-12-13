@@ -18,6 +18,7 @@ const peers={...task,id:'prior',unit:'第13回',history:[
  {attemptType:'first',duration:3000,graded:true,units:4},
  {attemptType:'first',duration:3000,graded:true,units:5,reviewStatus:'pending'},
  {attemptType:'redo',duration:3000,graded:true,units:5,operationCheck:true},
+ {attemptType:'first',duration:3600,graded:true,units:5,reviewStatus:'confirmed',reviewFlags:['long_background']},
  {attemptType:'first',duration:1,graded:true,units:5},
  {attemptType:'redo',duration:1,graded:true,units:5},
 ]};
