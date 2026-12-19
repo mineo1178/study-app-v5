@@ -200,7 +200,7 @@ if (hasFirebaseConfig) {
 // ==========================================
 
 const FAMILY_ID = "oomine-study-2026";
-const APP_VERSION = "v1.89.56";
+const APP_VERSION = "v1.89.57";
 const UNSCHEDULED_TUTOR_GUIDE: TutorPlan = { scope: null, steps: [] };
 
 // Firestore Path 固定（変更禁止）
@@ -3506,7 +3506,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   };
 
   const fetchData = useCallback(
-    async (isSilent = false) => {
+    async (isSilent = false, tasksFromListener = false) => {
       const log = scopedDiagnosticRecorder();
       const dbInstance = getSafeDb();
       if (!dbInstance || !auth?.currentUser || isSampleMode) {
@@ -3522,12 +3522,12 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
 
       try {
         recordDiagnostic({ type: "READ_START", source: "study" });
-        const taskSnap = await getDocsFromServer(query(getTasksCol(dbInstance)));
+        const taskSnap = tasksFromListener ? null : await getDocsFromServer(query(getTasksCol(dbInstance)));
         const testSnap = await getDocs(query(getTestsCol(dbInstance)));
         if (!session?.active()) return;
         log({ type: "READ_SUCCESS", source: "study", code: "READ_ALLOWED" });
 
-        const fetchedTasks = taskSnap.docs.filter(d=>!isDeletedTask(d.data())).map((doc) => {
+        const fetchedTasks = taskSnap?.docs.filter(d=>!isDeletedTask(d.data())).map((doc) => {
           const data = doc.data();
           return { ...normalizeTask({ ...data, id: doc.id } as Task), pendingSync: false };
         });
@@ -3536,7 +3536,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
           return { id: doc.id, ...data } as TestResult;
         });
 
-        if (!taskSnap.metadata.hasPendingWrites && serverTasks.current === previousSnapshot) {
+        if (taskSnap && fetchedTasks && !taskSnap.metadata.hasPendingWrites && serverTasks.current === previousSnapshot) {
           const records = new Map(taskSnap.docs.map(d=>[d.id,d.data()]));
           serverTasks.current = records;
           setDeletedTasks(taskSnap.docs.filter(d=>d.data()._deletion?.uid===session.user.uid).map(d=>({id:d.id,label:d.data().unit+' / '+d.data().materialName,operationId:d.data()._deletion.operationId})));
@@ -3547,15 +3547,15 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
 
         setCache(CACHE_KEY_TESTS, fetchedTests);
 
-        setSyncState("synced");
-        if (DEVICE_TEST_ENABLED) {
+        if (!tasksFromListener) setSyncState("synced");
+        if (!tasksFromListener && DEVICE_TEST_ENABLED) {
           setDeviceRestoreState((current) => current.endsWith("cloud synchronized")
             ? current
             : current === "not checked"
               ? "cloud synchronized"
               : `${current} → cloud synchronized`);
         }
-        setLastSync(
+        if (!tasksFromListener) setLastSync(
           new Date().toLocaleTimeString("ja-JP", {
             hour: "2-digit",
             minute: "2-digit",
@@ -3602,7 +3602,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
         setDeviceRestoreState("no local cache");
       }
       if (ctTests) setTests(ctTests);
-      fetchData();
+      fetchData(false, true);
     }
   }, [user, fetchData, isSampleMode, recordDeviceTestEvent, getCache]);
 
@@ -3624,6 +3624,12 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
         ...normalizeTask({ ...item.data(), id: item.id } as Task), pendingSync: false,
       }));
       const records = serverTasks.current;
+      setSyncState("synced");
+      setLastSync(new Date().toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }));
+      if (DEVICE_TEST_ENABLED) {
+        setDeviceRestoreState(current => current.endsWith("cloud synchronized") ? current
+          : current === "not checked" ? "cloud synchronized" : current + " → cloud synchronized");
+      }
       setSavedTasks({ readFrom: dbInstance, byId: new Map(cloudTasks.map(task => [task.id, task])) });
       setTasks((current) => mergeTasksFromCloud(current.filter(t=>!records.get(t.id)?._deletion), cloudTasks));
     }, (error) => {

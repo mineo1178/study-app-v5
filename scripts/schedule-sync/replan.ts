@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {mkdir,mkdtemp,readdir,readFile,rm,rmdir,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readdir,readFile,rm,rmdir,unlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {activeStudyCycles,DEFAULT_CALENDAR,studyCycles} from '../../src/planning/events';
@@ -18,6 +18,7 @@ import {addsRegisteredRanges,usableEstimateHistory,workloadEvidence} from '../..
 import {tutorWorkflow,type TutorEstimate,type TutorPhase,type TutorPlan,type TutorStep,type TutorWbs} from '../../src/planning/tutor-workflow';
 import {SUBJECTS} from '../../src/review/model';
 import {publishReady,writeJsonAtomic} from './manifest';
+import {quotaPause} from './task-reads';
 
 type Snapshot={taskId:string;unit:string;status:PlanningTask['status'];createdAt:number;updatedAt:number;progressDigest?:string;workloadDigest?:string;overdueDay?:string|null};
 export type PriorReport={snapshot?:Snapshot[];newlyRegistered?:Snapshot[];changedTasks?:Snapshot[];newRounds?:string[];replanEvents?:ReplanEvent[];replanRounds?:string[]};
@@ -456,6 +457,7 @@ export function validateTutorPlan(input:ReplanInput,available:ReturnType<typeof 
   items:formalItems,...(wbsItems.length?{wbsItems}:{}),
  }));
  const merged=mergeTutorSchedule({...input,candidate,source:{planId,revision,baseVersion,digest:digest(candidate)},now,targetRounds});
+ if(!merged.plan&&!formalItems.length&&wbsItems.every(item=>input.current?.wbsItems?.some(saved=>canonical(saved)===canonical(item))))return null;
  if(!merged.plan||merged.changed.length!==formalItems.length||
   wbsItems.some(item=>!merged.plan!.wbsItems?.some(saved=>canonical(saved)===canonical(item))))
   throw Error('最新の記録との照合で家庭教師工程を適用できません。');
@@ -503,8 +505,16 @@ export async function handleReplan(options:{stateDir:string;root:string;executab
   const now=Date.now();
   const candidateInput=request.placeable&&!executable?{...available,options:[]}:available;
   const plan=validateTutorPlan(input,candidateInput,answer,planId,revision,now);
-  if(!plan)throw Error('検証できる公開候補がありません。');
-  if(!await stillCurrent())throw Error('再計画中に本番または公開元が変わりました。');
+  if(!plan){
+   request.status='no_safe_plan';
+   request.reason='採用済みの計画と一致するため更新を省略しました。';
+   await writeJsonAtomic(path,request);
+   return {id,status:request.status};
+  }
+  if(!await stillCurrent()){
+   await unlink(path);
+   return null;
+  }
   const candidate='02_candidates/auto-replan-r'+revision+'-'+id.slice(0,16)+'.json';
   await mkdir(resolve(root,'02_candidates'),{recursive:true});
   const sha256=createHash('sha256').update(JSON.stringify(plan.candidate,null,2)+'\n').digest('hex');
@@ -516,6 +526,10 @@ export async function handleReplan(options:{stateDir:string;root:string;executab
    request.phaseCounts[step.phase]=(request.phaseCounts[step.phase]??0)+1;
   }
  }catch(error){
+  if(quotaPause(error,0,Date.now())){
+   await unlink(path);
+   throw error;
+  }
   request.status='failed';
   request.reason=error instanceof Error&&/[ぁ-龯]/.test(error.message)?error.message.slice(0,160):'家庭教師候補の作成または公開に失敗しました。';
  }

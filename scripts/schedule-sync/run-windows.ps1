@@ -2,7 +2,7 @@
   [Parameter(Mandatory=$true)][string]$Config,
   [Parameter(Mandatory=$true)][string]$Runner,
   [string]$TutorCli,
-  [ValidateSet('apply','check','connect')][string]$Mode='apply'
+  [ValidateSet('apply','check','connect','watch')][string]$Mode='apply'
 )
 $ErrorActionPreference = 'Stop'
 $mutex = [Threading.Mutex]::new($false, 'Local\StudyAppV5ScheduleAutoSync')
@@ -26,7 +26,7 @@ try {
     finally { $login = $null; $credential = $null }
   } else {
     $runnerArgs = @($Runner, $Mode, $Config)
-    if ($Mode -eq 'apply' -and $TutorCli) { $runnerArgs += $TutorCli }
+    if ($Mode -in @('apply','watch') -and $TutorCli) { $runnerArgs += $TutorCli }
     & $node @runnerArgs
   }
   exit $LASTEXITCODE
