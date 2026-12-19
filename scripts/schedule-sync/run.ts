@@ -240,7 +240,7 @@ async function synchronize(config:Config,stateDir:string,mode:string,db:Firestor
   }):null;
   const replanRequest=request&&'duplicate' in request?null:request;
   const report={checkedAt:new Date(now).toISOString(),mode,productionWrites,taskQueryReads:queryReads,
-   ...(!manifestError&&!productionWrites&&request?.status!=='failed'?{inputKey}:{}),
+   ...(!manifestError&&!productionWrites?{inputKey}:{}),
    currentVersionId:productionWrites===4?result?.state.versionId:pointer?.versionId??null,
    source:ready?.manifest??null,state:result?.state??(manifestError?fence.next:previous??fence.next),minutes:result?.minutes??{},
    newRounds,newlyRegistered,changedTasks,unplaced:result?.unplaced??[],classifications:result?.classifications??[],
