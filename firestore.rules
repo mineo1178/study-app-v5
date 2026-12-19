@@ -208,6 +208,97 @@ service cloud.firestore {
       match /tests/{testId} {
         allow read, create, update, delete: if isFamilyMember(familyId);
       }
+
+      // The family owns each test's analysis index and its immutable revisions.
+      // A member appends a revision and advances its test index in one transaction.
+      match /tutorAnalyses/{testId} {
+        function analysisIndex() {
+          return /databases/$(database)/documents/families/$(familyId)/tutorAnalyses/$(testId);
+        }
+        function linkedTest() {
+          return /databases/$(database)/documents/families/$(familyId)/tests/$(testId);
+        }
+        function reportPath(id) {
+          return /databases/$(database)/documents/families/$(familyId)/tutorAnalyses/$(testId)/revisions/$(id);
+        }
+        function textField(value, max) {
+          return value is string && value.size() > 0 && value.size() <= max;
+        }
+        function identifier(value) {
+          return value is string && value.matches('^[A-Za-z0-9_-]{1,150}$');
+        }
+        function isoDay(value) {
+          return value is string && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+        }
+        function validNext(next) {
+          let keys = ['day', 'name', 'eventId', 'planVersion', 'goal', 'actions'];
+          return next is map && next.keys().hasAll(keys) && next.keys().hasOnly(keys)
+            && isoDay(next.day) && textField(next.name, 160)
+            && identifier(next.eventId) && (next.planVersion == null || identifier(next.planVersion))
+            && textField(next.goal, 2000) && textField(next.actions, 2000);
+        }
+        function validSubjects(subjects) {
+          let keys = ['math', 'japanese', 'science', 'social'];
+          return subjects is map && subjects.keys().hasAll(keys) && subjects.keys().hasOnly(keys)
+            && textField(subjects.math, 2000) && textField(subjects.japanese, 2000)
+            && textField(subjects.science, 2000) && textField(subjects.social, 2000);
+        }
+        function validAnalysis(value, revision) {
+          let keys = ['schemaVersion', 'testId', 'baseRevision', 'testName', 'testDay', 'analyzedAt',
+            'child', 'overall', 'subjects', 'comparison', 'improvements', 'priorities', 'previousEffect', 'sources', 'nextTest'];
+          return value is map && value.keys().hasAll(keys) && value.keys().hasOnly(keys)
+            && value.schemaVersion == 1 && identifier(value.testId) && value.testId == testId
+            && value.baseRevision is int && value.baseRevision == revision - 1
+            && textField(value.testName, 160) && isoDay(value.testDay)
+            && value.analyzedAt is string
+            && value.analyzedAt.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$')
+            && textField(value.child, 1500) && textField(value.overall, 2000)
+            && validSubjects(value.subjects) && textField(value.comparison, 2000)
+            && textField(value.improvements, 2000) && textField(value.priorities, 2000)
+            && textField(value.previousEffect, 2000) && textField(value.sources, 2000)
+            && validNext(value.nextTest);
+        }
+        function validIndex(index) {
+          let keys = ['testName', 'testDay', 'revision', 'latestId', 'savedAt'];
+          return index.keys().hasAll(keys) && index.keys().hasOnly(keys)
+            && textField(index.testName, 160) && isoDay(index.testDay)
+            && index.revision is int && index.revision >= 1 && index.revision <= 1000000
+            && index.latestId is string && index.latestId.matches('^[a-f0-9]{64}$')
+            && index.savedAt == request.time;
+        }
+        function pairedReport(index) {
+          let path = reportPath(index.latestId);
+          let record = getAfter(path).data;
+          return !exists(path) && record.revision == index.revision
+            && record.payload.testName == index.testName && record.payload.testDay == index.testDay;
+        }
+        allow read: if isFamilyMember(familyId);
+        allow create: if isFamilyMember(familyId) && validIndex(request.resource.data)
+          && request.resource.data.revision == 1 && pairedReport(request.resource.data);
+        allow update: if isFamilyMember(familyId) && validIndex(request.resource.data)
+          && request.resource.data.revision == resource.data.revision + 1 && pairedReport(request.resource.data);
+        allow delete: if false;
+
+        match /revisions/{revisionId} {
+          function validReport(record) {
+            let keys = ['payload', 'revision', 'authorUid', 'savedAt'];
+            return record.keys().hasAll(keys) && record.keys().hasOnly(keys)
+              && record.revision is int && record.revision >= 1 && record.revision <= 1000000
+              && record.authorUid == request.auth.uid && record.savedAt == request.time
+              && revisionId.matches('^[a-f0-9]{64}$')
+              && validAnalysis(record.payload, record.revision);
+          }
+          function pairedIndex(record) {
+            let next = getAfter(analysisIndex()).data;
+            return next.revision == record.revision && next.latestId == revisionId
+              && next.savedAt == request.time
+              && get(linkedTest()).data.name == record.payload.testName;
+          }
+          allow read: if isFamilyMember(familyId);
+          allow create: if isFamilyMember(familyId) && validReport(request.resource.data) && pairedIndex(request.resource.data);
+          allow update, delete: if false;
+        }
+      }
       // Legacy manager documents never grant client permissions.
       match /reviewManagers/{parentUid} {
         allow read, write: if false;

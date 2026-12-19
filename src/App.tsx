@@ -1,6 +1,7 @@
 import { recordTutorAction, tutorWorkflow, type TutorPlan } from "./planning/tutor-workflow";
 import { TutorInstructions, type TutorSave } from "./components/TutorInstructions";
 import { TodayStudyPlan } from "./components/TodayStudyPlan";
+import { TutorAnalyses } from "./components/TutorAnalyses";
 import { projectTutorDates } from "./planning/tutor-dates";
 import { tutorGantt } from "./planning/tutor-gantt";
 import { DEFAULT_CALENDAR } from "./planning/events";
@@ -199,7 +200,7 @@ if (hasFirebaseConfig) {
 // ==========================================
 
 const FAMILY_ID = "oomine-study-2026";
-const APP_VERSION = "v1.89.55";
+const APP_VERSION = "v1.89.56";
 const UNSCHEDULED_TUTOR_GUIDE: TutorPlan = { scope: null, steps: [] };
 
 // Firestore Path 固定（変更禁止）
@@ -291,10 +292,11 @@ interface Task extends StudyObservation {
   createdAt: string;
 }
 
-type TestGrade = { score?: number | null; avg?: number | null; dev?: number | null; rank?: string };
+type TestGrade = { score?: number | null; maxScore?: number; avg?: number | null; dev?: number | null; rank?: string };
 
 interface TestResult {
   reflection?: TestReflection;
+  reflectionRecordedDay?: string;
   id: string;
   date: string;
   name: string;
@@ -2724,6 +2726,9 @@ const TestsView = ({ tests, onSaveTest, onDeleteTest, onSaveReflection }: { test
                   </td>
                   <td className="py-2 md:py-3 lg:py-4 font-black text-slate-700 bg-slate-50/50">
                     {t.total4?.dev ?? (hasTestGrades(t) ? "—" : "成績未登録")}
+                    {t.total4?.score != null && t.total4.maxScore && (
+                      <div className="mt-1 text-xs font-medium">{t.total4.score}/{t.total4.maxScore}点</div>
+                    )}
                   </td>
                   {(["math", "japanese", "science", "social"] as Subject[]).map(
                     (s) => (
@@ -2732,6 +2737,9 @@ const TestsView = ({ tests, onSaveTest, onDeleteTest, onSaveReflection }: { test
                         className={`py-2 md:py-3 lg:py-4 font-bold ${(t.subjects?.[s]?.dev ?? -Infinity) >= 60 ? "text-rose-500" : "text-slate-500"}`}
                       >
                         {t.subjects?.[s]?.dev ?? "—"}
+                        {t.subjects?.[s]?.score != null && t.subjects[s].maxScore && (
+                          <div className="mt-1 text-xs font-medium">{t.subjects[s].score}/{t.subjects[s].maxScore}点</div>
+                        )}
                       </td>
                     ),
                   )}
@@ -4735,8 +4743,13 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
       <main className="design20-main flex-1 overflow-y-auto overscroll-contain no-scrollbar flex flex-col pb-24 md:pb-32 lg:pb-40">
         {taskSafetyError&&<p role="alert" className="p-3 text-red-700 bg-red-50">{taskSafetyError}</p>}
         {activeTab==='schedule'&&!isSampleMode&&<DeletedTasks tasks={deletedTasks} onRestore={restoreDeletedTask}/>}
+        {activeTab === "schedule" && !isSampleMode && session && user && (
+          <TutorAnalyses key={session.generation} db={session.database} family={FAMILY_ID} uid={user.uid}
+            active={planningActive} tests={tests} currentPlanVersion={learningSchedule.plan
+              ? learningSchedule.plan.planId + "--r" + learningSchedule.plan.revision : null} />
+        )}
         <StudyReview records={pendingReviews} onConfirm={confirmStudyTime} />
-        {scheduleOpened && <section hidden={activeTab !== "schedule"} aria-label="スケジュール画面" className="min-w-0"><StudyGantt key={`${user?.uid ?? "sample"}-${isSampleMode}`} studyDay={studyDay} timeline={timeline} unconfirmed={progressUnconfirmed} calculationReadError={planningCalculation.error} tasks={planningTasks} db={session?.database ?? null} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} schedule={learningSchedule} tutorDates={tutorDates} onTutorSave={saveTutor} calculationAttempts={sampleCalculationAttempts} onTaskList={()=>setActiveTab("daily")} active={planningActive} onLocal={(id, updates) => { const latest = tasksRef.current.find(t => t.id === id); if (latest && (latest.planning?.revision ?? 0) <= updates.planning.revision) updateLocalTask(id, updates); }} onActual={(id, rangeId, actual) => { const latest = tasksRef.current.find(t => t.id === id); if (latest) updateLocalTask(id, { scheduleActuals: { ...latest.scheduleActuals, [rangeId]: actual } }); }} onOpen={(id, guided)=>{setActiveTab("daily");setRecommendedTaskId(guided ? id : null);setDetailTaskId(id);}} onCreated={task => setTasks(current => current.some(t => t.id === task.id) ? current : [...current, task])} /></section>}
+        {scheduleOpened && <section hidden={activeTab !== "schedule"} id="household-study-schedule" aria-label="スケジュール画面" className="min-w-0"><StudyGantt key={`${user?.uid ?? "sample"}-${isSampleMode}`} studyDay={studyDay} timeline={timeline} unconfirmed={progressUnconfirmed} calculationReadError={planningCalculation.error} tasks={planningTasks} db={session?.database ?? null} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} schedule={learningSchedule} tutorDates={tutorDates} onTutorSave={saveTutor} calculationAttempts={sampleCalculationAttempts} onTaskList={()=>setActiveTab("daily")} active={planningActive} onLocal={(id, updates) => { const latest = tasksRef.current.find(t => t.id === id); if (latest && (latest.planning?.revision ?? 0) <= updates.planning.revision) updateLocalTask(id, updates); }} onActual={(id, rangeId, actual) => { const latest = tasksRef.current.find(t => t.id === id); if (latest) updateLocalTask(id, { scheduleActuals: { ...latest.scheduleActuals, [rangeId]: actual } }); }} onOpen={(id, guided)=>{setActiveTab("daily");setRecommendedTaskId(guided ? id : null);setDetailTaskId(id);}} onCreated={task => setTasks(current => current.some(t => t.id === task.id) ? current : [...current, task])} /></section>}
           <section hidden={activeTab !== "daily"} aria-label="学習トップ" className="min-w-0">
           <TodayStudyPlan tasks={planningTasks} plan={learningSchedule.plan} tutorDates={tutorDates} timeline={timeline} unconfirmed={progressUnconfirmed} today={studyDay}
             capacity={learningSchedule.confirmedCapacities?.[studyDay] ?? (learningSchedule.plan?.confirmedCapacityDays?.includes(studyDay) ? learningSchedule.plan.capacities[studyDay] : undefined)}

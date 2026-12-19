@@ -11,6 +11,7 @@ type Test = {
   name: string;
   date: string;
   reflection?: TestReflection;
+  reflectionRecordedDay?: string;
   hasGrades: boolean;
   total4?: Grade;
   subjects?: Partial<Record<Subject, Grade>>;
@@ -98,6 +99,9 @@ export function TestReflections({ tests, onSave, onEditGrades, ref }: {
       )}
       {selected && (
         <div className="space-y-3">
+          {selected.reflectionRecordedDay && (
+            <p className="text-sm">実施日 {selected.date} ／ 振り返り登録日 {selected.reflectionRecordedDay}</p>
+          )}
           <dl aria-label="偏差値サマリー" className="grid grid-cols-5 gap-1 rounded-lg bg-slate-50 py-2 text-center text-xs">
             <div>
               <dt>4科総合</dt>

@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { deleteApp, initializeApp } from "firebase/app";
-import { collection, connectFirestoreEmulator, deleteDoc, doc, getDocFromServer, getDocsFromServer, getFirestore, setDoc, terminate, updateDoc } from "firebase/firestore";
+import { collection, connectFirestoreEmulator, deleteDoc, doc, getDocFromServer, getDocsFromServer, getFirestore, onSnapshot, orderBy, query, serverTimestamp, setDoc, terminate, updateDoc, writeBatch } from "firebase/firestore";
 import { saveTestReflection } from "../src/test-reflection";
 import { seedFamily } from "./emulator-admin";
 import { commitStudySessionOperation, getStudySessionId, type SessionTask } from "../src/study-session";
+import { analysisHeads, analysisRevisions, appendTutorAnalysis } from "../src/tutor-analysis-repository";
+import { parseTutorAnalysis, type TutorAnalysis } from "../src/tutor-analysis";
 
 const endpoint = process.env.FIRESTORE_EMULATOR_HOST;
 if (!endpoint || !/^127\.0\.0\.1:\d+$/.test(endpoint)) throw new Error("Local emulator endpoint required");
@@ -19,6 +21,7 @@ const makeClient = (uid?: string) => {
 const member = makeClient("rules-member");
 const outsider = makeClient("rules-outsider");
 const anonymous = makeClient();
+const device = makeClient("rules-member");
 const denied = (promise: Promise<unknown>) => expect(promise).rejects.toMatchObject({ code: "permission-denied" });
 
 describe("repository Firestore Rules", () => {
@@ -27,7 +30,88 @@ describe("repository Firestore Rules", () => {
     await seedFamily(`${familyId}-other`, ["rules-outsider"]);
   });
   afterAll(async () => {
-    await Promise.all([member, outsider, anonymous].map(async ({ app, db }) => { await terminate(db); await deleteApp(app); }));
+    await Promise.all([member, outsider, anonymous, device].map(async ({ app, db }) => { await terminate(db); await deleteApp(app); }));
+  });
+
+  const analysis: TutorAnalysis = {
+    schemaVersion: 1, testId: "tutor-test", testName: "分析用テスト", baseRevision: 0,
+    testDay: "2026-12-13", analyzedAt: "2026-12-18T08:31:00.000Z",
+    child: "答えを見ずにもう一度解こう。", overall: "総合評価", comparison: "過去成績",
+    subjects: { math: "算数", japanese: "国語", science: "理科", social: "社会" },
+    improvements: "改善点", priorities: "課題", previousEffect: "学習実績から確認", sources: "成績表と履歴",
+    nextTest: { day: "2027-01-16", name: "次のカリテ", eventId: "fixture-next", planVersion: "plan--r28", goal: "定着を確認", actions: "直前は復習" },
+  };
+
+  it("appends exactly one tutor analysis revision across devices, keeps old revisions and the original test", async () => {
+    const test = doc(member.db, root, "tests", analysis.testId);
+    const testData = { name: analysis.testName, date: "2026/12/15", reflection: { math: { good: "保存済み" } } };
+    await setDoc(test, testData);
+    const active = () => true;
+    const latest = doc(analysisHeads(device.db, familyId), analysis.testId);
+    const synced = new Promise<number>((resolve, reject) => {
+      const stop = onSnapshot(latest, { includeMetadataChanges: true }, snapshot => {
+        if (!snapshot.metadata.fromCache && snapshot.exists()) {
+          stop();
+          resolve(Number(snapshot.data().revision));
+        }
+      }, reject);
+    });
+    const same = await Promise.all([
+      appendTutorAnalysis(member.db, familyId, "rules-member", analysis, active),
+      appendTutorAnalysis(device.db, familyId, "rules-member", analysis, active),
+    ]);
+    expect(same.map(result => result.duplicate).sort()).toEqual([false, true]);
+    expect(await synced).toBe(1);
+    const second = { ...analysis, baseRevision: 1, overall: "分析後の更新" };
+    expect(await appendTutorAnalysis(device.db, familyId, "rules-member", second, active)).toEqual({ revision: 2, duplicate: false });
+    await expect(appendTutorAnalysis(member.db, familyId, "rules-member", { ...second, overall: "同時に修正" }, active)).rejects.toThrow("他の端末");
+    expect(await appendTutorAnalysis(member.db, familyId, "rules-member", analysis, active)).toMatchObject({ revision: 1, duplicate: true });
+    const revisions = await getDocsFromServer(query(analysisRevisions(member.db, familyId, analysis.testId), orderBy("revision", "desc")));
+    expect(revisions.docs.map(row => row.data().payload.overall)).toEqual([second.overall, analysis.overall]);
+    expect((await getDocFromServer(test)).data()).toEqual(testData);
+    await denied(updateDoc(revisions.docs[1].ref, { "payload.child": "書き換え" }));
+    await denied(deleteDoc(revisions.docs[1].ref));
+    await denied(deleteDoc(latest));
+    await deleteDoc(test);
+    expect((await getDocsFromServer(analysisRevisions(member.db, familyId, analysis.testId))).size).toBe(2);
+  });
+
+  it("restricts tutor analyses to signed-in family members and validates paired writes", async () => {
+    const testId = "tutor-permissions";
+    const payload = { ...analysis, testId };
+    const ref = doc(analysisHeads(member.db, familyId), testId);
+    const revisionId = "a".repeat(64);
+    const record = doc(analysisRevisions(member.db, familyId, testId), revisionId);
+    const data = { revision: 1, authorUid: "rules-member", payload, savedAt: serverTimestamp() };
+    const index = { testName: analysis.testName, testDay: analysis.testDay, revision: 1, latestId: revisionId, savedAt: serverTimestamp() };
+    await setDoc(doc(member.db, root, "tests", testId), { name: analysis.testName });
+    await denied(setDoc(ref, index));
+    await denied(setDoc(record, data));
+    for (const invalid of [
+      { ...data, authorUid: "rules-outsider" },
+      { ...data, payload: { ...payload, child: "a".repeat(1501) } },
+      { ...data, payload: { ...payload, unsafe: true } },
+    ]) {
+      const batch = writeBatch(member.db);
+      batch.set(ref, index);
+      batch.set(record, invalid);
+      await denied(batch.commit());
+    }
+    await appendTutorAnalysis(member.db, familyId, "rules-member", payload, () => true);
+    const saved = (await getDocsFromServer(analysisRevisions(member.db, familyId, testId))).docs[0].id;
+    for (const client of [outsider, anonymous]) {
+      await denied(getDocsFromServer(analysisHeads(client.db, familyId)));
+      await denied(getDocFromServer(doc(analysisHeads(client.db, familyId), testId)));
+      await denied(getDocsFromServer(analysisRevisions(client.db, familyId, testId)));
+      await denied(getDocFromServer(doc(analysisRevisions(client.db, familyId, testId), saved)));
+      await denied(setDoc(doc(analysisHeads(client.db, familyId), testId), index));
+    }
+  });
+
+  it("rejects oversized analysis files and invalid dates before preview", () => {
+    expect(parseTutorAnalysis(JSON.stringify(analysis))).toEqual(analysis);
+    expect(() => parseTutorAnalysis(" ".repeat(64001))).toThrow("64KB");
+    expect(() => parseTutorAnalysis(JSON.stringify({ ...analysis, testDay: "2026-02-30" }))).toThrow("対象テスト");
   });
 
   it("denies unauthenticated family read and write", async () => {
