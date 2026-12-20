@@ -187,7 +187,7 @@ function enrollWbs(input:ReplanInput,rounds:Set<string>){
  const already=new Set(input.current.wbsItems.map(item=>item.taskId));
  const live=input.tasks.map(entry=>entry.task);
  return input.tasks.flatMap(({task,updatedAt}):ScheduleItem[]=>{
-  if(!rounds.has(task.unit)||already.has(task.id)||updatedAt>input.observedAt||!Object.hasOwn(SUBJECTS,task.subject))return [];
+  if(task.status==='completed'||!rounds.has(task.unit)||already.has(task.id)||updatedAt>input.observedAt||!Object.hasOwn(SUBJECTS,task.subject))return [];
   const cycle=[cycles.current,cycles.next].find(row=>row?.unit===task.unit);
   // Opening the WBS registry must not backfill unrelated historical rounds.
   if(!cycle)return [];
@@ -195,7 +195,7 @@ function enrollWbs(input:ReplanInput,rounds:Set<string>){
   const startDay=cycle.start&&cycle.start>input.today?cycle.start:input.today;
   const targetDay=cycle.end;
   const workload=workloadEvidence(task,base.ranges,live,input.current);
-  const remaining=(calculation||task.status==='completed'?[]:state.phases).map(phase=>({
+  const remaining=(calculation?[]:state.phases).map(phase=>({
    phase,minutes:durations(task,phase,state.count,workload),estimated:true,conditional:phase==='correction'&&state.count===null,
   }));
   return [{...oldItem({...task,planning:undefined}),materialId:base.materialId,tutor:{
@@ -269,8 +269,9 @@ export function tutorInput(input:ReplanInput,rounds:string[]){
  const limits=replanCapacities(today,current?.capacities??{},confirmedCapacities,input.wbs?14:366);
  for(const {task,updatedAt} of tasks){
   if(!target.has(task.unit))continue;
-  const old=adopted.get(task.id),item=old??oldItem(task),state=tutorWorkflow(task);
+  const old=adopted.get(task.id);
   if(task.status==='completed'&&!old?.tutor?.steps.length&&!old?.tutor?.remaining?.length)continue;
+  const item=old??oldItem(task),state=tutorWorkflow(task);
   const liveRanges=oldItem(task).ranges,oldRanges=old?.ranges??[];
   const registeredExtension=state.phases[0]==='exercise'&&addsRegisteredRanges(oldRanges,liveRanges);
   const workload=workloadEvidence(task,item.ranges.length&&!registeredExtension?item.ranges:liveRanges,live,current);

@@ -15,7 +15,7 @@ import {publishReady,readReady,writeJsonAtomic} from './manifest';
 import {detectReplan,handleReplan,replanSnapshot,trackedReplanRounds,tutorInput,validateTutorPlan,type PriorReport} from './replan';
 import {reconcileWbs} from './wbs';
 import {taskRegistryGeneration,taskRegistryRef} from '../../src/task-safety';
-import {documentId,documentVersions,quotaPause,readDocuments,readFullTaskSet,readObservedTaskSet,unpackFields,type TaskCache} from './task-reads';
+import {documentId,documentVersions,quotaPause,readDocuments,readFullTaskSet,readObservedTaskSet,readTaskCount,unpackFields,type TaskCache} from './task-reads';
 import {taskObservations,type TaskObservations} from './task-observations';
 import {readBudget} from './read-budget';
 import {recordSyncMetrics} from './sync-metrics';
@@ -52,7 +52,7 @@ async function readCalendar(config:Config){
 }
 
 type Auth=Awaited<ReturnType<typeof openScheduleAuth>>;
-type ObservedState={observer:TaskObservations; cache:TaskCache|null;lastFull:number};
+type ObservedState={observer:TaskObservations; cache:TaskCache|null;lastFull:number;plan?:{versionId:string;digest:string;value:ReturnType<typeof parseSchedule>}};
 async function synchronize(config:Config,stateDir:string,mode:string,db:Firestore,auth:Auth,tutorCli?:string,watch?:ObservedState){
   const {project,family,uid}=config;
   const {user,active}=auth;
@@ -79,17 +79,35 @@ async function synchronize(config:Config,stateDir:string,mode:string,db:Firestor
   const previous=rawState??null;
   const observed=watch?await watch.observer.read():null;
   const hadCache=!!watch?.cache;
+  const deferralPath=resolve(stateDir,'REPLAN_DEFERRAL.json');
+  const deferral=await localJson<{since:number}>(deferralPath);
+  const deferredSince=Number.isFinite(deferral?.since)&&deferral!.since>0?deferral!.since:null;
   let queryReads=0;
   const count=(reads:number)=>{queryReads+=reads;};
-  // When the budget is tight, the live listener still retains all pending document changes.
-  // Avoid a fresh collection query while the device is offline or reconnecting.
-  if(watch&&budget.restrict()&&(!watch.cache||!observed)){
-   const report={status:'monitoring',mode,at:new Date().toISOString(),productionWrites:0,versionId:pointer?.versionId??null,reason:'read-budget'};
+  async function monitorOnly(reason:string, waitingForReplan=false){
+   const now=Date.now();
+   const since=waitingForReplan?(deferredSince??now):null;
+   if(since!==null&&deferredSince===null)await writeJsonAtomic(deferralPath,{since});
+   const report={status:'monitoring',mode,at:new Date(now).toISOString(),productionWrites:0,versionId:pointer?.versionId??null,
+    reason,taskQueryReads:queryReads,replanDeferredMs:since===null?null:Math.max(0,now-since)};
    await writeJsonAtomic(resolve(stateDir,'LAST_RUN.json'),report);
    return true;
   }
-  const auditDue=!!watch&&Date.now()-watch.lastFull>=86400000&&!budget.restrict(2*(watch.cache?.documents.length??0));
-  const cache=await readObservedTaskSet(scope,await user.getIdToken(),auditDue?null:watch?.cache??null,observed,count);
+  const readMode=budget.mode();
+  if(mode==='apply'&&(readMode==='essential'||readMode==='deferred'&&(!watch?.cache||!observed)))return monitorOnly('read-budget-'+readMode);
+  const jstHour=(new Date().getUTCHours()+9)%24;
+  const auditDue=!!watch&&jstHour>=6&&jstHour<22&&Date.now()-watch.lastFull>=7*86400000&&
+   budget.mode(2*(watch.cache?.documents.length??0))==='normal';
+  const loadedCache=await readObservedTaskSet(scope,await user.getIdToken(),auditDue?null:watch?.cache??null,observed,count,
+   !watch||readMode==='normal'||readMode==='reduced'&&!watch.cache).catch(error=>{
+    if(errorCode(error)==='task-reconcile-deferred')return null;
+    throw error;
+   });
+  if(!loadedCache){
+   if(queryReads)await budget.charge(queryReads+1);
+   return monitorOnly('reconciliation-deferred');
+  }
+  const cache=loadedCache;
   const watchReads=observed?.changes.size??0;
   if(queryReads||watchReads)await budget.charge(queryReads+watchReads+1);
   if(watch){
@@ -110,33 +128,46 @@ async function synchronize(config:Config,stateDir:string,mode:string,db:Firestor
    count(Math.max(1,full.documents.length));
    return full;
   }
-  async function tasksStillCurrent(){return hash(documentVersions(await verifiedTasks()))===stamps;}
+  async function tasksStillCurrent(){
+   if(watch){
+    const latest=await watch.observer.read(0);
+    if(!observed||!latest||latest.generation!==observed.generation||
+       canonical(latest.ids)!==canonical(cache.documents.map(documentId).sort()))return false;
+    // Check authoritative membership cheaply before acting. The adoption transaction still verifies task contents and registry generation.
+    const aggregateReads=Math.max(1,Math.ceil(cache.documents.length/1000));
+    await budget.charge(1+aggregateReads);
+    count(aggregateReads);
+    return await readTaskCount(scope,await user.getIdToken())===cache.documents.length;
+   }
+   return hash(documentVersions(await verifiedTasks()))===stamps;
+  }
   const [calendar,wbsRaw]=await Promise.all([readCalendar(config),config.wbsFile?readFile(config.wbsFile,'utf8'):null]);
   const apply=mode==='apply';
   const reportPath=resolve(stateDir,'LATEST_DIFF.json');
-  const priorReport=await localJson<PriorReport&{source?:{sha256:string};inputKey?:string}>(reportPath);
+  const priorReport=await localJson<PriorReport&{source?:{sha256:string};inputKey?:string;planningKey?:string}>(reportPath);
   let manifestError:unknown;
   const ready=await readReady(config.integrationRoot,now).catch(error=>{manifestError=error;return null;});
-  const inputKey=hash({scope,today,tutorCli,stamps,pointer,previous,ledger:ledger,registry:registry,
-   capacity:capacity,calendar,wbsRaw,source:ready?.manifest});
+  const planningKey=hash({scope,today,tutorCli,pointer,previous,ledger,registry,capacity,calendar,wbsRaw,source:ready?.manifest});
+  const inputKey=hash({planningKey,stamps});
   if(apply&&!manifestError&&priorReport?.inputKey===inputKey){
    const report={status:'ok',mode,at:new Date(now).toISOString(),productionWrites:0,versionId:pointer?.versionId??null,
     replanSkipped:true,taskQueryReads:queryReads,observedTaskChanges,maxTaskLagSeconds};
+   if(deferredSince!==null)await writeJsonAtomic(deferralPath,{since:0});
    await writeJsonAtomic(resolve(stateDir,'LAST_RUN.json'),report);
    console.log(JSON.stringify(report));
    return;
   }
-  if(apply&&budget.restrict(5*cache.documents.length+50)){
-   const report={status:'monitoring',mode,at:new Date(now).toISOString(),productionWrites:0,versionId:pointer?.versionId??null,reason:'read-budget',taskQueryReads:queryReads,observedTaskChanges,maxTaskLagSeconds};
-   await writeJsonAtomic(resolve(stateDir,'LAST_RUN.json'),report);
-   return true;
-  }
-  const [saved]=pointer?await readMeta(doc(root,'plans',pointer.versionId).path):[];
-  const current=saved?parseSchedule(JSON.stringify(saved.plan)):null;
+  const planCache=watch?.plan;
+  const planMatches=!!pointer&&planCache?.versionId===pointer.versionId&&planCache?.digest===pointer.digest;
+  const projectedMode=budget.mode(50);
+  if(apply&&(projectedMode==='deferred'||projectedMode==='essential'))return monitorOnly('replan-deferred',true);
+  const [saved]=pointer&&!planMatches?await readMeta(doc(root,'plans',pointer.versionId).path):[];
+  const current=planMatches?planCache!.value:saved?parseSchedule(JSON.stringify(saved.plan)):null;
   if(pointer&&(!current||current.accountBinding!==owner.binding||current.planId!==pointer.planId||
-     current.revision!==pointer.revision||await scheduleDigest(current)!==pointer.digest)){
+     current.revision!==pointer.revision||!planMatches&&await scheduleDigest(current)!==pointer.digest)){
    throw Error('現在の採用計画・digest・認証アカウントが一致しません。');
   }
+  if(watch)watch.plan=pointer&&current?{versionId:pointer.versionId,digest:pointer.digest,value:current}:undefined;
   const allRows=asRows(cache);
   const rows=allRows.filter(row=>!row.raw._deletion),deletedRows=new Map(allRows.filter(row=>row.raw._deletion).map(row=>[row.id,row.raw]));
   const deletedTasks=new Map([...deletedRows].map(([id,raw])=>[id,{...raw,id,history:raw.history??[]}]));
@@ -177,6 +208,8 @@ async function synchronize(config:Config,stateDir:string,mode:string,db:Firestor
   if(result){
    fence.next=result.state;
    if(result.plan&&apply){
+    const projected=budget.mode(2*(rows.length+result.archived.length)+30);
+    if(projected==='deferred'||projected==='essential')return monitorOnly('adoption-deferred',true);
     const auditId=result.plan.planId+'--r'+result.plan.revision+'-'+now;
     const before={at:new Date(now).toISOString(),pointer:pointer??null,taskHashes:taskHashes()};
     await writeJsonAtomic(resolve(stateDir,auditId+'.before.json'),before);
@@ -201,22 +234,23 @@ async function synchronize(config:Config,stateDir:string,mode:string,db:Firestor
     }
     productionWrites=4;
     const afterRead=await readMeta(root.path);
-    const verifiedCache=await verifiedTasks();
     const [after]=afterRead;
-    const newRows=asRows(verifiedCache).filter(row=>!row.raw._deletion);
     const updatedPointer=after as SchedulePointer|undefined;
     const [version]=updatedPointer?await readMeta(doc(root,'plans',updatedPointer.versionId).path):[];
     const stored=version?parseSchedule(JSON.stringify(version.plan)):null;
     const matches=!!stored&&updatedPointer?.versionId===result.state.versionId&&
      await scheduleDigest(stored)===await scheduleDigest(result.plan)&&updatedPointer?.digest===await scheduleDigest(stored);
-    const afterHashes=Object.fromEntries(newRows.map(r=>[r.id,hash(r.raw)]));
-    await writeJsonAtomic(resolve(stateDir,auditId+'.after.json'),{at:new Date().toISOString(),updatedPointer,taskHashes:afterHashes,unchanged:canonical(afterHashes)===canonical(before.taskHashes),matches});
+    await writeJsonAtomic(resolve(stateDir,auditId+'.after.json'),{at:new Date().toISOString(),updatedPointer,
+     checkedTaskCount:fence.taskDigests.size+(fence.archivedTaskDigests?.size??0),taskCollectionWritten:false,matches});
     if(!matches)throw Error('保存後の本番revisionの照合が必要です。');
     mergedPointer=updatedPointer??null;
+    if(watch&&updatedPointer&&stored)watch.plan={versionId:updatedPointer.versionId,digest:updatedPointer.digest,value:stored};
    }else if(!result.plan&&apply&&await saveScheduleSyncState(db,family,owner,fence))productionWrites=1;
   }else if(apply&&!manifestError&&!previous&&await saveScheduleSyncState(db,family,owner,fence))productionWrites=1;
+  if(apply&&!productionWrites&&budget.mode()==='reduced'&&priorReport?.planningKey===planningKey&&!replanEvents.length)return monitorOnly('optional-replan-deferred',true);
   const tracked=await trackedReplanRounds(stateDir,priorReport,replanEvents);
-  const replanRounds=[...new Set([...tracked,...tasks.map(({task})=>task.unit)])].sort();
+  const replanRounds=[...new Set([...tracked,...tasks.flatMap(({task})=>
+   task.status!=='completed'||currentItems.get(task.id)?.tutor?.steps.length||currentItems.get(task.id)?.tutor?.remaining?.length?[task.unit]:[])])].sort();
   const replanInput={current:productionWrites===4?result!.plan:current,previous:result?.state??previous,
     tasks,deletedTasks,calendar,wbs:wbs?.plans,binding:owner.binding,today,observedAt:now,confirmedCapacities:confirmedCapacities(capacity?.capacities),
     autoRevision:Math.max(Number(ledger?.revision??0),productionWrites===4?result?.plan?.revision??0:0)};
@@ -240,7 +274,7 @@ async function synchronize(config:Config,stateDir:string,mode:string,db:Firestor
   }):null;
   const replanRequest=request&&'duplicate' in request?null:request;
   const report={checkedAt:new Date(now).toISOString(),mode,productionWrites,taskQueryReads:queryReads,
-   ...(!manifestError&&!productionWrites?{inputKey}:{}),
+   ...(!manifestError&&!productionWrites?{inputKey,planningKey}:{}),
    currentVersionId:productionWrites===4?result?.state.versionId:pointer?.versionId??null,
    source:ready?.manifest??null,state:result?.state??(manifestError?fence.next:previous??fence.next),minutes:result?.minutes??{},
    newRounds,newlyRegistered,changedTasks,unplaced:result?.unplaced??[],classifications:result?.classifications??[],
@@ -260,7 +294,9 @@ async function synchronize(config:Config,stateDir:string,mode:string,db:Firestor
    await writeJsonAtomic(resolve(history,report.checkedAt.replace(/[:.]/g,'-')+'.json'),report);
   }
   await writeJsonAtomic(apply?reportPath:resolve(stateDir,'LATEST_CHECK.json'),report);
+  if(apply&&!manifestError&&deferredSince!==null)await writeJsonAtomic(deferralPath,{since:0});
   await writeJsonAtomic(resolve(stateDir,apply?'LAST_RUN.json':'LAST_CHECK.json'),{status:manifestError?'error':'ok',at:report.checkedAt,mode,
+   replanDeferredMs:apply&&!manifestError&&deferredSince!==null?Math.max(0,now-deferredSince):null,
    productionWrites,taskQueryReads:queryReads,observedTaskChanges,maxTaskLagSeconds,versionId:report.currentVersionId,replanRequest,...(manifestError?{reason:reason(manifestError)}:{})});
   console.log(JSON.stringify({status:report.state.status,version:report.currentVersionId,productionWrites,
    applied:result?.changed.length??0,unplaced:report.state.unplaced,waiting:report.state.waiting,conflicts:report.state.conflicts,replanRequest}));
@@ -328,7 +364,17 @@ async function main(){
    }
    try{
     if(watching&&started-previousStart>1800000){watching.observer.stop();watching=undefined;}
-    if(persistent&&!watching)watching={observer:taskObservations(db,config.family),cache:null,lastFull:0};
+    if(persistent&&!watching){
+     const bootMode=(await readBudget(stateDir,config.project)).mode();
+     if(bootMode==='deferred'||bootMode==='essential'){
+      const status={status:'monitoring',mode:operation,at:new Date(started).toISOString(),productionWrites:0,reason:'watch-start-deferred-'+bootMode};
+      await writeJsonAtomic(resolve(stateDir,'LAST_RUN.json'),status);
+      await record(started,status);
+      await waitForNext(started+900000);
+      continue;
+     }
+     watching={observer:taskObservations(db,config.family),cache:null,lastFull:0};
+    }
     previousStart=started;
     const ok=await synchronize(config,stateDir,operation,db,auth,tutorCli,watching);
     if(ok&&previousFailures)await writeJsonAtomic(quotaPath,{scope,failures:0,until:0});

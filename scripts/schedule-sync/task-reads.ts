@@ -82,11 +82,20 @@ function validatedTasks(scope:Scope,rows:Row[]):TaskCache{
  }
  return {readTime,documents:documents.sort((a,b)=>a.name.localeCompare(b.name))};
 }
+export async function readTaskCount(scope:Scope,token:string){
+ const rows=await firestoreRead<{result?:{aggregateFields?:{taskCount?:Value}}}[]>(scope,token,'/families/'+scope.family+':runAggregationQuery',{
+  structuredAggregationQuery:{structuredQuery:{from:[{collectionId:'tasks'}]},aggregations:[{alias:'taskCount',count:{}}]},
+ });
+ const value=rows.find(row=>row.result)?.result?.aggregateFields?.taskCount?.integerValue;
+ const total=value===undefined?NaN:Number(value);
+ if(!Number.isSafeInteger(total)||total<0)throw Error('Firestoreの課題総数を確認できません。');
+ return total;
+}
 export async function readFullTaskSet(scope:Scope,token:string){
  const rows=await firestoreRead<Row[]>(scope,token,'/families/'+scope.family+':runQuery',{structuredQuery:{from:[{collectionId:'tasks'}]}});
  return validatedTasks(scope,rows);
 }
-export async function readObservedTaskSet(scope:Scope,token:string,prior:TaskCache|null,observed:ObservedTasks|null,count:(reads:number)=>void){
+export async function readObservedTaskSet(scope:Scope,token:string,prior:TaskCache|null,observed:ObservedTasks|null,count:(reads:number)=>void,allowFull=true){
  if(prior&&observed){
   const docs=new Map(prior.documents.map(row=>[documentId(row),row]));
   const ids=new Set(observed.ids);
@@ -96,8 +105,8 @@ export async function readObservedTaskSet(scope:Scope,token:string,prior:TaskCac
     let readTime=prior.readTime;
     for(let offset=0;offset<changed.length;offset+=100){
      const batch=changed.slice(offset,offset+100);
-     const rows=await batchGet(scope,token,batch.map(id=>collectionPath(scope)+id));
      count(batch.length);
+     const rows=await batchGet(scope,token,batch.map(id=>collectionPath(scope)+id));
      const fresh=validatedTasks(scope,rows.map(row=>({document:row.found,readTime:row.readTime})));
      if(fresh.documents.length!==batch.length||new Set(fresh.documents.map(documentId)).size!==batch.length||
         fresh.documents.some(row=>!batch.includes(documentId(row))))throw Error('監視と課題の取得結果が一致しません。');
@@ -111,6 +120,7 @@ export async function readObservedTaskSet(scope:Scope,token:string,prior:TaskCac
    }
   }
  }
+ if(!allowFull)throw Object.assign(Error('読み取り予算のため全件照合を保留しました。'),{code:'task-reconcile-deferred'});
  const full=await readFullTaskSet(scope,token);
  count(Math.max(1,full.documents.length));
  return full;

@@ -13,6 +13,7 @@ type Props = {
   uid: string;
   active: () => boolean;
   tests: { id: string; name: string }[];
+  onOpenChange?: (open: boolean) => void;
   currentPlanVersion: string | null;
 };
 
@@ -58,7 +59,7 @@ function AnalysisText({ report, currentPlanVersion }: { report: TutorAnalysis; c
   );
 }
 
-export function TutorAnalyses({ db, family, uid, active, tests, currentPlanVersion }: Props) {
+export function TutorAnalyses({ db, family, uid, active, tests, onOpenChange, currentPlanVersion }: Props) {
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState<Index[] | null>(null);
   const [picked, setPicked] = useState("");
@@ -78,6 +79,8 @@ export function TutorAnalyses({ db, family, uid, active, tests, currentPlanVersi
   const entries = history?.testId === testId ? history?.entries : undefined;
   const report = entries?.find(entry => entry.revision === selectedRevision) ?? entries?.[0];
   const validTarget = candidate && tests.some(item => item.id === candidate.testId && item.name === candidate.testName);
+
+  useEffect(() => () => { onOpenChange?.(false); }, [onOpenChange]);
 
   useEffect(() => {
     if (!open) return;
@@ -158,7 +161,7 @@ export function TutorAnalyses({ db, family, uid, active, tests, currentPlanVersi
   }
 
   return (
-    <details className="schedule-import-notice min-w-0" onToggle={event => setOpen(event.currentTarget.open)}>
+    <details className="schedule-import-notice min-w-0" onToggle={event => { const expanded=event.currentTarget.open; setOpen(expanded); onOpenChange?.(expanded); }}>
       <summary className="font-bold">家庭教師の成績分析</summary>
       {open && <div className="space-y-4">
         {readError ? <p role="alert">{readError}</p> : !index ? <p role="status">分析一覧を確認中です。</p>

@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {documentId,readObservedTaskSet,quotaPause,type TaskDocument} from '../scripts/schedule-sync/task-reads';
+import {documentId,readObservedTaskSet,readTaskCount,quotaPause,type TaskDocument} from '../scripts/schedule-sync/task-reads';
 
 const scope={project:'demo-study-v182',family:'sandbox',uid:'member'};
 const root='projects/demo-study-v182/databases/(default)/documents/families/sandbox/tasks/';
@@ -13,6 +13,15 @@ const changes=(...ids:string[])=>new Map(ids.map((id,i)=>[id,i+1]));
 afterEach(()=>vi.unstubAllGlobals());
 
 describe('Windows task read recovery',()=>{
+ it('checks collection membership with a validated count response',async()=>{
+  const fetcher=vi.fn().mockResolvedValueOnce(reply([{result:{aggregateFields:{taskCount:{integerValue:'5000'}}}}]))
+   .mockResolvedValueOnce(reply([{readTime}]));
+  vi.stubGlobal('fetch',fetcher);
+  await expect(readTaskCount(scope,'test')).resolves.toBe(5000);
+  expect(String(fetcher.mock.calls[0][0])).toMatch(/:runAggregationQuery$/);
+  await expect(readTaskCount(scope,'test')).rejects.toThrow(/課題総数/);
+ });
+
  it('loads simultaneous and late old-client updates without relying on a timestamp field',async()=>{
   const fetcher=vi.fn(async()=>reply([
    {found:row('one',second),readTime},{found:row('two',second),readTime},
@@ -33,6 +42,15 @@ describe('Windows task read recovery',()=>{
   expect(next.documents).toEqual([row('one',second)]);
   expect(before.documents).toHaveLength(2);
   expect(fetcher.mock.calls.map(([url])=>url.split(':').at(-1))).toEqual(['batchGet','runQuery']);
+ });
+
+ it('keeps the previous cache on a failed delta when the daily budget defers full scans',async()=>{
+  const fetcher=vi.fn().mockRejectedValueOnce(Error('temporarily offline'));
+  vi.stubGlobal('fetch',fetcher);
+  const before={readTime,documents:[row('one',first)]};
+  await expect(readObservedTaskSet(scope,'test',before,{generation:1,ids:['one'],changes:changes('one')},vi.fn(),false)).rejects.toMatchObject({code:'task-reconcile-deferred'});
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(before.documents).toEqual([row('one',first)]);
  });
 
  it('treats a missing snapshot after restart or corruption as a cold scan and avoids another read for no changes',async()=>{

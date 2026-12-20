@@ -25,6 +25,5 @@ export function usePlanningCalculation(db:Firestore|null,family:string,uid:strin
  },[db,family,uid,day,isSample,scope,key,active]);
  const attempts=useMemo(()=>sample??[...(past?.scope===scope?past.attempts.filter(attempt=>attempt.dateKey!==day):[]),
   ...(current?.key===key?current.attempts:[])],[sample,past,scope,day,current,key]);
- return {attempts,
-  error:pastError||currentError};
+ return {attempts, loading:!isSample&&!!db&&current?.key!==key&&!currentError, error:pastError||currentError};
 }

@@ -200,7 +200,18 @@ if (hasFirebaseConfig) {
 // ==========================================
 
 const FAMILY_ID = "oomine-study-2026";
-const APP_VERSION = "v1.89.57";
+const APP_VERSION = "v1.89.58";
+
+function boostForTests(tests: TestResult[]) {
+  const kinds: Record<string, TestKind> = { curriculum: "カリテ", kumiwake: "組分け", hantei: "判定" };
+  const boosts = Object.entries(kinds).map(([type, kind]) => {
+    const sameType = tests.filter(hasTotalDeviation).filter(test => test.type === type).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    return sameType.length > 1 ? getTestBoost(kind, sameType[0].total4.dev - sameType[1].total4.dev) : 0;
+  });
+  return getHighestBoost(boosts);
+}
+
+
 const UNSCHEDULED_TUTOR_GUIDE: TutorPlan = { scope: null, steps: [] };
 
 // Firestore Path 固定（変更禁止）
@@ -3369,7 +3380,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   const [scheduleOpened, setScheduleOpened] = useState(false);
   const [activeTab, setActiveTab] = useState("daily");
   const planningActive = useCallback(() => isSampleMode || !!session?.active(), [isSampleMode, session]);
-  const learningSchedule = useLearningSchedule(db, FAMILY_ID, isSampleMode ? "sample" : user?.uid ?? "sample", isSampleMode, planningActive);
+  const learningSchedule = useLearningSchedule(db, FAMILY_ID, isSampleMode ? "sample" : user?.uid ?? "sample", isSampleMode, planningActive, true, activeTab === "schedule");
   const [studyDay, setStudyDay] = useState(() => getJstDay(Date.now()));
   useEffect(() => {
     const timer = setInterval(() => setStudyDay(getJstDay(Date.now())), 30000);
@@ -3380,7 +3391,15 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
   const encoreGameSource = useEncoreGame(session, FAMILY_ID);
   const [sampleCalculationAttempts, setSampleCalculationAttempts] = useState<CalculationAttempt[]>([]);
   const [tasks, setTasks] = useState<Task[]>(initialSample ? INITIAL_TASKS : []);
-  const [tests, setTests] = useState<TestResult[]>(initialSample ? INITIAL_TESTS : []);
+  const [tests, setTestsState] = useState<TestResult[]>(initialSample ? INITIAL_TESTS : []);
+  const [testReadError, setTestReadError] = useState("");
+  const [analysisOpen, setAnalysisOpen] = useState(false);
+  const testWatchVersion = useRef(0);
+  const testRead = useRef<{generation:number; at:number; rows?:TestResult[]; pending?:Promise<TestResult[]>} | null>(null);
+  const setTests = useCallback((update: React.SetStateAction<TestResult[]>) => {
+    testRead.current = null;
+    setTestsState(update);
+  }, []);
   const [game, setGame] = useState<ProducerGameState>(() => getCache(CACHE_KEY_GAME) ?? createInitialGameState());
   const [weeklyResults, setWeeklyResults] = useState<WeeklyResult[]>([]);
   const [performances, setPerformances] = useState<Performance[]>([]);
@@ -3505,8 +3524,56 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
     });
   };
 
+  const loadTests = useCallback((refresh = false): Promise<TestResult[]> => {
+    const database = getSafeDb();
+    if (!database || !session?.active() || isSampleMode) return Promise.resolve([]);
+    const generation = session.generation;
+    const watchVersion = testWatchVersion.current;
+    const previous = testRead.current;
+    if (previous?.generation === generation && previous.pending) return previous.pending;
+    if (!refresh && previous?.generation === generation && previous.rows && Date.now() - previous.at < 120000) {
+      return Promise.resolve(previous.rows);
+    }
+    const read: NonNullable<typeof testRead.current> = { generation, at: 0 };
+    testRead.current = read;
+    read.pending = getDocsFromServer(getTestsCol(database)).then(snapshot => {
+      if (!session.active() || testRead.current !== read) throw new Error("成績が更新されました。再度確認してください。");
+      const rows = snapshot.docs.map(item => ({ ...item.data(), id: item.id } as TestResult));
+      read.rows = rows;
+      read.at = Date.now();
+      if (testWatchVersion.current === watchVersion) {
+        setTestsState(rows);
+        setCache(CACHE_KEY_TESTS, rows);
+        setTestReadError("");
+      }
+      return rows;
+    }).catch(error => {
+      if (session.active() && testRead.current === read) setTestReadError("成績を更新できませんでした。通信を確認してください。");
+      throw error;
+    }).finally(() => { read.pending = undefined; });
+    return read.pending;
+  }, [getSafeDb, isSampleMode, session, setCache]);
+  const testsVisible = activeTab === "tests" || activeTab === "review" || activeTab === "produce" ||
+    (activeTab === "schedule" && analysisOpen);
+  useEffect(() => {
+    const database = getSafeDb();
+    if (!testsVisible || !database || !session?.active() || isSampleMode) return;
+    let live = true;
+    const stop = onSnapshot(getTestsCol(database), { includeMetadataChanges: true }, snapshot => {
+      if (!live || !session.active() || snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
+      const rows = snapshot.docs.map(item => ({ ...item.data(), id: item.id } as TestResult));
+      testWatchVersion.current += 1;
+      setTestsState(rows);
+      setCache(CACHE_KEY_TESTS, rows);
+      setTestReadError("");
+    }, () => {
+      if (live && session.active()) setTestReadError("成績を更新できませんでした。通信を確認してください。");
+    });
+    return () => { live = false; stop(); };
+  }, [testsVisible, getSafeDb, session, isSampleMode, setCache]);
+
   const fetchData = useCallback(
-    async (isSilent = false, tasksFromListener = false) => {
+    async (isSilent = false) => {
       const log = scopedDiagnosticRecorder();
       const dbInstance = getSafeDb();
       if (!dbInstance || !auth?.currentUser || isSampleMode) {
@@ -3522,60 +3589,49 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
 
       try {
         recordDiagnostic({ type: "READ_START", source: "study" });
-        const taskSnap = tasksFromListener ? null : await getDocsFromServer(query(getTasksCol(dbInstance)));
-        const testSnap = await getDocs(query(getTestsCol(dbInstance)));
+        const taskSnap = await getDocsFromServer(query(getTasksCol(dbInstance)));
         if (!session?.active()) return;
         log({ type: "READ_SUCCESS", source: "study", code: "READ_ALLOWED" });
 
-        const fetchedTasks = taskSnap?.docs.filter(d=>!isDeletedTask(d.data())).map((doc) => {
+        const fetchedTasks = taskSnap.docs.filter(d=>!isDeletedTask(d.data())).map((doc) => {
           const data = doc.data();
           return { ...normalizeTask({ ...data, id: doc.id } as Task), pendingSync: false };
         });
-        const fetchedTests = testSnap.docs.map((doc) => {
-          const data = doc.data();
-          return { id: doc.id, ...data } as TestResult;
-        });
-
-        if (taskSnap && fetchedTasks && !taskSnap.metadata.hasPendingWrites && serverTasks.current === previousSnapshot) {
+        if (!taskSnap.metadata.hasPendingWrites && serverTasks.current === previousSnapshot) {
           const records = new Map(taskSnap.docs.map(d=>[d.id,d.data()]));
           serverTasks.current = records;
           setDeletedTasks(taskSnap.docs.filter(d=>d.data()._deletion?.uid===session.user.uid).map(d=>({id:d.id,label:d.data().unit+' / '+d.data().materialName,operationId:d.data()._deletion.operationId})));
           setSavedTasks({ readFrom: dbInstance, byId: new Map(fetchedTasks.map(task => [task.id, task])) });
           setTasks(prev => mergeTasksFromCloud(prev.filter(t=>!records.get(t.id)?._deletion), fetchedTasks));
         }
-        setTests(fetchedTests);
-
-        setCache(CACHE_KEY_TESTS, fetchedTests);
-
-        if (!tasksFromListener) setSyncState("synced");
-        if (!tasksFromListener && DEVICE_TEST_ENABLED) {
+        setSyncState("synced");
+        if (DEVICE_TEST_ENABLED) {
           setDeviceRestoreState((current) => current.endsWith("cloud synchronized")
             ? current
             : current === "not checked"
               ? "cloud synchronized"
               : `${current} → cloud synchronized`);
         }
-        if (!tasksFromListener) setLastSync(
+        setLastSync(
           new Date().toLocaleTimeString("ja-JP", {
             hour: "2-digit",
             minute: "2-digit",
           }),
         );
+        void loadTests(true).catch(() => {});
       } catch (err) {
         if (!session?.active()) return;
         log({ type: "READ_FAILURE", source: "study", code: normalizeDiagnosticError(err) });
         console.error(err);
         setSyncState("offline");
         const ctTasks = getCache(CACHE_KEY_TASKS);
-        const ctTests = getCache(CACHE_KEY_TESTS);
         if (ctTasks && serverTasks.current === previousSnapshot) {
           setTasks(ctTasks.map(normalizeTask));
           if (DEVICE_TEST_ENABLED) setDeviceRestoreState("cache fallback");
         }
-        if (ctTests) setTests(ctTests);
       }
     },
-    [isSampleMode, getCache, getSafeDb, setCache, session],
+    [isSampleMode, getCache, getSafeDb, loadTests, session],
   );
 
   useEffect(() => {
@@ -3602,9 +3658,8 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
         setDeviceRestoreState("no local cache");
       }
       if (ctTests) setTests(ctTests);
-      fetchData(false, true);
     }
-  }, [user, fetchData, isSampleMode, recordDeviceTestEvent, getCache]);
+  }, [user, isSampleMode, recordDeviceTestEvent, getCache, setTests]);
 
   useEffect(() => {
     const dbInstance = getSafeDb();
@@ -4144,14 +4199,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
       log({ type: "SAVE_SUCCESS", source: "study", state: "saved" });
     } catch (error) { log({ type: "SAVE_FAILURE", source: "study", code: normalizeDiagnosticError(error), state: "retryable", retry: true }); throw error; }
   };
-  const currentBoostPercent = useMemo(() => {
-    const kinds: Record<string, TestKind> = { curriculum: "カリテ", kumiwake: "組分け", hantei: "判定" };
-    const boosts = Object.entries(kinds).map(([type, kind]) => {
-      const sameType = tests.filter(hasTotalDeviation).filter(test => test.type === type).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-      return sameType.length > 1 ? getTestBoost(kind, sameType[0].total4.dev - sameType[1].total4.dev) : 0;
-    });
-    return getHighestBoost(boosts);
-  }, [tests]);
+  const currentBoostPercent = useMemo(() => boostForTests(tests), [tests]);
 
   const claimStudyRewards = async () => {
     const entries = allStudyEntries.filter((entry) => !game.claimedSessionIds.includes(entry.id));
@@ -4162,6 +4210,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
     }
     const dbInstance = getSafeDb()!;
     try {
+      const confirmedBoost = boostForTests(await loadTests(true));
       const result = await runTransaction(dbInstance, async (transaction) => {
         const gameRef = getGameDoc(dbInstance);
         const gameSnapshot = await transaction.get(gameRef);
@@ -4171,13 +4220,13 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
         const persistedEntries = sourceSnapshots.flatMap((snapshot) => ((snapshot.data()?.history ?? []) as Task["history"]).map((entry) => ({ ...entry, id: entry.id || `${snapshot.id}-${toMillis(entry.endAt) || entry.date}` })));
         const unclaimed = entries.filter((entry, index) => !ledgerSnapshots[index].exists() && persistedEntries.some((saved) => saved.id === entry.id && saved.reviewStatus !== "pending" && saved.duration === entry.duration && saved.creditedDuration === entry.creditedDuration));
         const basePoints = unclaimed.reduce((total, entry) => total + getSessionActivityPoints(entry), 0);
-        const boosted = calculateBoostedPoints(basePoints, currentBoostPercent, current.boostRemainder || 0);
+        const boosted = calculateBoostedPoints(basePoints, confirmedBoost, current.boostRemainder || 0);
         for (const [index, entry] of unclaimed.entries()) {
           const ledgerRef = getRewardLedgerDoc(dbInstance, entry.id);
           const entryBase = getSessionActivityPoints(entry);
-          transaction.set(ledgerRef, { sessionId: entry.id, creditedDuration: entry.creditedDuration ?? entry.duration, basePoints: entryBase, boostPercent: currentBoostPercent, boostType: currentBoostPercent ? "test" : null, bonusPoints: index === 0 ? boosted.bonusPoints : 0, totalPoints: entryBase + (index === 0 ? boosted.bonusPoints : 0), createdAt: Date.now() });
+          transaction.set(ledgerRef, { sessionId: entry.id, creditedDuration: entry.creditedDuration ?? entry.duration, basePoints: entryBase, boostPercent: confirmedBoost, boostType: confirmedBoost ? "test" : null, bonusPoints: index === 0 ? boosted.bonusPoints : 0, totalPoints: entryBase + (index === 0 ? boosted.bonusPoints : 0), createdAt: Date.now() });
         }
-        const next = claimRewards({ ...current, claimedSessionIds: current.claimedSessionIds || [], boostRemainder: current.boostRemainder || 0 }, unclaimed, currentBoostPercent);
+        const next = claimRewards({ ...current, claimedSessionIds: current.claimedSessionIds || [], boostRemainder: current.boostRemainder || 0 }, unclaimed, confirmedBoost);
         transaction.set(gameRef, next);
         return next;
       });
@@ -4751,7 +4800,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
         {activeTab==='schedule'&&!isSampleMode&&<DeletedTasks tasks={deletedTasks} onRestore={restoreDeletedTask}/>}
         {activeTab === "schedule" && !isSampleMode && session && user && (
           <TutorAnalyses key={session.generation} db={session.database} family={FAMILY_ID} uid={user.uid}
-            active={planningActive} tests={tests} currentPlanVersion={learningSchedule.plan
+            active={planningActive} tests={tests} onOpenChange={setAnalysisOpen} currentPlanVersion={learningSchedule.plan
               ? learningSchedule.plan.planId + "--r" + learningSchedule.plan.revision : null} />
         )}
         <StudyReview records={pendingReviews} onConfirm={confirmStudyTime} />
@@ -4791,6 +4840,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
             pauseAllOtherTasks={pauseAllOtherTasks}
           />
           </section>
+        {testReadError && (activeTab === "tests" || activeTab === "review" || activeTab === "produce" || activeTab === "schedule") && <p role="alert">{testReadError}</p>}
         {activeTab === "tests" ? (
           <TestsView
             tests={tests}
@@ -4841,7 +4891,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
             onPerformMajorDebut={performMajorDebut}
           />
         ) : activeTab === "achievements" ? (
-          <AchievementsView tasks={tasks} calculationRecords={<DailyCalculation key={`${user?.uid ?? "sample"}-${isSampleMode}`} db={db} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} sampleAttempts={sampleCalculationAttempts} />} />
+          <AchievementsView tasks={tasks} calculationRecords={<DailyCalculation key={`${user?.uid ?? "sample"}-${isSampleMode}`} db={db} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} sampleAttempts={sampleCalculationAttempts} sharedAttempts={planningCalculation.attempts} />} />
         ) : null}
       </main>
 
@@ -4949,7 +4999,7 @@ function SessionApp({ session, logout, initialSample }: { session?: FamilySessio
           calculationInput={(() => {
             const task = tasks.find(item => item.id === detailTaskId);
             if (!task || !isCalculationTask(task)) return null;
-            return <CalculationInput key={`${user?.uid ?? "sample"}-${isSampleMode}-${task.id}`} db={db} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} sampleAttempts={sampleCalculationAttempts} onSampleSave={attempt => setSampleCalculationAttempts(current => current.some(item => item.id === attempt.id) ? current : [...current, attempt])} diagnostic={DEVICE_TEST_ENABLED} onRunningChange={setCalculationRunning} taskId={task.id} taskLabel={`${task.unit} / 計算${task.title}`} blocked={tasks.some(item => item.isRunning) || task.currentDuration > 0} blockedReason={tasks.some(item => item.isRunning) ? "OTHER_TIMER" : "UNSAVED_TIME"} />;
+            return <CalculationInput key={`${user?.uid ?? "sample"}-${isSampleMode}-${task.id}`} db={db} familyId={FAMILY_ID} uid={isSampleMode ? "sample" : user!.uid} sample={isSampleMode} sampleAttempts={sampleCalculationAttempts} today={studyDay} calculation={planningCalculation} onSampleSave={attempt => setSampleCalculationAttempts(current => current.some(item => item.id === attempt.id) ? current : [...current, attempt])} diagnostic={DEVICE_TEST_ENABLED} onRunningChange={setCalculationRunning} taskId={task.id} taskLabel={`${task.unit} / 計算${task.title}`} blocked={tasks.some(item => item.isRunning) || task.currentDuration > 0} blockedReason={tasks.some(item => item.isRunning) ? "OTHER_TIMER" : "UNSAVED_TIME"} />;
           })()}
           onDelete={() => {
             setConfirmModalData({

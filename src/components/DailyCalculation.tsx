@@ -1,9 +1,8 @@
-import { loadCalculationHistory } from "../planning/calculation-history";
 import { TargetTime } from "./TargetTime";
 import { calculationEvidence, targetAverage } from "../planning/target-time";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { onSnapshot, orderBy, query, type Firestore } from "firebase/firestore";
+import { getDocsFromServer, limit, onSnapshot, orderBy, query, type Firestore } from "firebase/firestore";
 import { calculationStorageKey, commitCalculationAttempt, formatCalculationTime, getCalculationAttempts, getCalculationDays, getCalculationElapsedSeconds, getJstDateKey, MAX_CALCULATION_SECONDS, type CalculationAttempt, type CalculationDay, type CalculationDraft } from "../daily-calculation";
 import { calculationChartSeries, calculationGoalMet, type CalculationChartRange, calculationDateTrend, calculationTaskRecords, calculationStartLabel, type CalculationScoreMode } from "../daily-calculation-view";
 import { calculationDiagnosticSource, diagnosticReasonText, normalizeDiagnosticError, recordDiagnostic, scopedDiagnosticRecorder, type DiagnosticCode } from "../device-test";
@@ -118,31 +117,9 @@ const CalculationStopwatch = ({ familyId, uid, sample, onSave, diagnostic, start
 
 type CalculationProps = { db: Firestore | null; familyId: string; uid: string; sample: boolean; sampleAttempts: CalculationAttempt[] };
 
-export const CalculationInput = ({ db, familyId, uid, sample, sampleAttempts, onSampleSave, diagnostic, taskId, taskLabel, blocked, blockedReason, onRunningChange }: CalculationProps & { onRunningChange: (running: boolean) => void; onSampleSave: (attempt: CalculationAttempt) => void; diagnostic: boolean; taskId: string; taskLabel: string; blocked: boolean; blockedReason?: DiagnosticCode }) => {
-  const [attempts, setAttempts] = useState<CalculationAttempt[]>([]);
-  const [pastAttempts, setPastAttempts] = useState<CalculationAttempt[]>([]);
-  const [today, setToday] = useState(getJstDateKey);
-  const [loading, setLoading] = useState(!sample);
-  const [error, setError] = useState("");
-  useEffect(() => { const timer = window.setInterval(() => setToday(getJstDateKey()), 1000); return () => clearInterval(timer); }, []);
-  useEffect(() => {
-    if (!db || sample) return;
-    const log = scopedDiagnosticRecorder();
-    recordDiagnostic({ type: "READ_START", source: "calculation" });
-    return onSnapshot(query(getCalculationAttempts(db, familyId, uid, today), orderBy("attemptNo")), snapshot => {
-      setAttempts(snapshot.docs.map(item => item.data() as CalculationAttempt)); setLoading(false); setError("");
-      log({ type: "READ_SUCCESS", source: "calculation", code: "READ_ALLOWED" });
-    }, (error) => { log({ type: "READ_FAILURE", source: "calculation", code: normalizeDiagnosticError(error) }); setLoading(false); setError("記録を読み込めなかったよ。保存済みの記録を確認するため、画面を開き直してね。"); });
-  }, [db, familyId, uid, sample, today]);
-  useEffect(() => {
-    if (!db || sample) return;
-    let current = true;
-    void loadCalculationHistory(db, familyId, uid, today).then(rows => {
-      if (current) setPastAttempts(rows);
-    }).catch(() => { if (current) setError("過去の目標時間用履歴を読み込めません。仮設定で利用できます。"); });
-    return () => { current = false; };
-  }, [db, familyId, uid, sample, today]);
-  const record = calculationTaskRecords(sample ? sampleAttempts : attempts).find(item => item.taskId === taskId && item.dateKey === today);
+export const CalculationInput = ({ db, familyId, uid, sample, sampleAttempts, today, calculation, onSampleSave, diagnostic, taskId, taskLabel, blocked, blockedReason, onRunningChange }: CalculationProps & { today: string; calculation: {attempts:CalculationAttempt[];loading:boolean;error:boolean}; onRunningChange: (running: boolean) => void; onSampleSave: (attempt: CalculationAttempt) => void; diagnostic: boolean; taskId: string; taskLabel: string; blocked: boolean; blockedReason?: DiagnosticCode }) => {
+  const {attempts, loading, error}=calculation;
+  const record = calculationTaskRecords(attempts).find(item => item.taskId === taskId && item.dateKey === today);
   const save = async (draft: CalculationDraft) => {
     if (!sample) {
       if (!db) throw new Error("接続を確認してね。");
@@ -155,9 +132,9 @@ export const CalculationInput = ({ db, familyId, uid, sample, sampleAttempts, on
     onSampleSave(attempt); return attempt;
   };
   return <div className="space-y-3">
-    {loading && <p role="status">記録を読み込み中…</p>}{error && <p role="alert">{error}</p>}
+    {loading && <p role="status">記録を読み込み中…</p>}{error && <p role="alert">計算の記録を読み込めません。目標時間は仮設定で使えます。</p>}
     {/* History loading does not control the local timer; saving uses a transaction. */}
-    <CalculationStopwatch average={targetAverage(calculationEvidence(sample ? sampleAttempts : [...pastAttempts, ...attempts]), taskId, taskLabel, record ? "redo" : "first")} familyId={familyId} uid={uid} sample={sample} onSave={save} diagnostic={diagnostic} taskId={taskId} taskLabel={taskLabel} onRunningChange={onRunningChange} blocked={blocked} blockedReason={blockedReason} startLabel={calculationStartLabel(record)} />
+    <CalculationStopwatch average={targetAverage(calculationEvidence(attempts), taskId, taskLabel, record ? "redo" : "first")} familyId={familyId} uid={uid} sample={sample} onSave={save} diagnostic={diagnostic} taskId={taskId} taskLabel={taskLabel} onRunningChange={onRunningChange} blocked={blocked} blockedReason={blockedReason} startLabel={calculationStartLabel(record)} />
     {record && <p className="font-bold">今日の最新 {record.latestScore}/7 ・ {formatCalculationTime(record.latestElapsedSeconds)} / 解き直し{record.attemptCount - 1}回 / {record.bestScore === 7 ? "7/7達成" : "チャレンジ中"}</p>}
     <p className="text-sm">目標時間は最近30学習日の採点済み7問を、同一タスク優先・初回と解き直し別で照合するよ。保存した結果とグラフは「実績 → 計算の記録」で見られるよ。7/7になった後も何度でも挑戦できるよ。</p>
   </div>;
@@ -221,51 +198,97 @@ const CalculationGraph = ({ data, valueKey, title, goal, range = "all" }: {
 };
 
 // Reset records and selections at the identity boundary, including pending reads.
-export const DailyCalculation = (props: CalculationProps) => <CalculationRecords key={JSON.stringify([props.familyId, props.uid, props.sample])} {...props} />;
+type CalculationRecordsProps = CalculationProps & { sharedAttempts: CalculationAttempt[] };
+const noDays: CalculationDay[] = [];
+export const DailyCalculation = (props: CalculationRecordsProps) => <CalculationRecords key={JSON.stringify([props.familyId, props.uid, props.sample])} {...props} />;
 
-const CalculationRecords = ({ db, familyId, uid, sample, sampleAttempts }: CalculationProps) => {
+const CalculationRecords = ({ db, familyId, uid, sample, sampleAttempts, sharedAttempts }: CalculationRecordsProps) => {
   const goalsKey = `calculation-goals-${JSON.stringify([familyId, uid, sample])}`;
   const [goals, setGoals] = useState(() => readGoals(goalsKey));
   const [range, setRange] = useState<CalculationChartRange>(10);
   const [goalMessage, setGoalMessage] = useState("");
   const [scoreMode, setScoreMode] = useState<CalculationScoreMode>("first");
-  const [days, setDays] = useState<CalculationDay[]>([]);
+  const [dayPage, setDayPage] = useState<{ size: number | null; rows: CalculationDay[] } | null>(null);
   const [byDate, setByDate] = useState<Record<string, CalculationAttempt[]>>({});
+  const pageReads = useRef(new Map<string, Promise<CalculationAttempt[]>>());
   const [selectedDate, setSelectedDate] = useState(getJstDateKey);
   const [selectedTask, setSelectedTask] = useState<string | null>(null);
-  const [loading, setLoading] = useState(!sample);
   const [error, setError] = useState("");
   const [logLimit, setLogLimit] = useState(30);
   const [detailTask, setDetailTask] = useState<string | null>(null);
   const detailRef = useRef<HTMLElement>(null);
   const requestedDetailDate = useRef<string | null>(null);
+  const size = range === "all" ? null : Math.max(range, logLimit);
+  const loading = !sample && dayPage?.size !== size;
+  const days = useMemo(() => {
+    const rows = dayPage?.rows ?? noDays;
+    return size === null ? rows : rows.slice(0, size);
+  }, [dayPage, size]);
+  const sharedByDate = useMemo(() => {
+    const rows = new Map<string, CalculationAttempt[]>();
+    for (const record of sharedAttempts) {
+      const day = rows.get(record.dateKey) ?? [];
+      day.push(record);
+      rows.set(record.dateKey, day);
+    }
+    return rows;
+  }, [sharedAttempts]);
+  const available = useMemo(() => new Map(days.flatMap(day => {
+    const complete = (rows?: CalculationAttempt[]) => rows && rows.length === day.attemptCount &&
+      (!day.latestAttemptId || rows.some(row => row.id === day.latestAttemptId));
+    const shared = sharedByDate.get(day.dateKey), fetched = byDate[day.dateKey];
+    return complete(shared) ? [[day.dateKey, shared!] as const] : complete(fetched) ? [[day.dateKey, fetched] as const] : [];
+  })), [days, byDate, sharedByDate]);
   useEffect(() => {
     if (!db || sample) return;
-    return onSnapshot(query(getCalculationDays(db, familyId, uid), orderBy("dateKey", "desc")), { includeMetadataChanges: true }, snapshot => {
-      if (snapshot.metadata.fromCache) return;
-      setDays(snapshot.docs.map(item => item.data() as CalculationDay)); setLoading(false);
-    }, () => { setLoading(false); setError("記録を読み込めなかったよ。画面を開き直してね。"); });
-  }, [db, familyId, uid, sample]);
-  const dates = days.map(day => day.dateKey).sort().join(",");
+    const daysRef = getCalculationDays(db, familyId, uid);
+    const recent = orderBy("dateKey", "desc");
+    const page = size === null ? query(daysRef, recent) : query(daysRef, recent, limit(size + 1));
+    return onSnapshot(page, { includeMetadataChanges: true }, snapshot => {
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
+      setDayPage({ size, rows: snapshot.docs.map(item => item.data() as CalculationDay) });
+      setError("");
+    }, () => setError("記録を読み込めなかったよ。画面を開き直してね。"));
+  }, [db, familyId, uid, sample, size]);
   useEffect(() => {
-    if (!db || sample || !dates) return;
-    const stops = dates.split(",").map(dateKey => onSnapshot(query(getCalculationAttempts(db, familyId, uid, dateKey), orderBy("attemptNo")), { includeMetadataChanges: true }, snapshot => {
-      if (snapshot.metadata.fromCache) return;
-      setByDate(current => ({ ...current, [dateKey]: snapshot.docs.map(item => item.data() as CalculationAttempt) }));
-    }, () => setError("この日の記録を読み込めなかったよ。画面を開き直してね。")));
-    return () => stops.forEach(stop => stop());
-  }, [db, familyId, uid, sample, dates]);
-  const attempts = useMemo(() => sample ? sampleAttempts : days.flatMap(day => byDate[day.dateKey] ?? []), [sample, sampleAttempts, days, byDate]);
+    if (!db || sample || loading) return;
+    const missing = days.filter(day => !available.has(day.dateKey));
+    if (!missing.length) return;
+    let active = true;
+    void (async () => {
+      const fetched: Record<string, CalculationAttempt[]> = {};
+      for (let index=0; index<missing.length && active; index+=8) {
+        await Promise.all(missing.slice(index,index+8).map(async day => {
+          const version=JSON.stringify([day.dateKey,day.attemptCount,day.latestAttemptId]);
+          let pending=pageReads.current.get(version);
+          if(!pending){
+            pending=getDocsFromServer(getCalculationAttempts(db, familyId, uid, day.dateKey)).then(result=>{
+              const rows=result.docs.map(item=>item.data() as CalculationAttempt);
+              if(rows.length!==day.attemptCount||day.latestAttemptId&&!rows.some(row=>row.id===day.latestAttemptId)){
+                throw Error("日別の記録が更新されました。");
+              }
+              return rows;
+            });
+            pageReads.current.set(version,pending);
+          }
+          fetched[day.dateKey]=await pending;
+        }));
+      }
+      if(active)setByDate(current => ({ ...current, ...fetched }));
+    })().catch(() => { if(active)setError("この日の記録を読み込めなかったよ。画面を開き直してね。"); });
+    return () => { active=false; };
+  }, [db, familyId, uid, sample, loading, days, available]);
+  const attempts = useMemo(() => sample ? sampleAttempts : [...available.values()].flat(), [sample, sampleAttempts, available]);
   const records = useMemo(() => calculationTaskRecords(attempts), [attempts]);
   const taskOptions = [...new Map(records.map(item => [item.taskId, item.taskLabel])).entries()];
   const taskId = selectedTask;
   const trend = calculationDateTrend(attempts, taskId, scoreMode);
-  const trendLoading = !sample && !error && (loading || days.some(day => !(day.dateKey in byDate)));
+  const trendLoading = !sample && !error && (loading || days.some(day => !available.has(day.dateKey)));
   const scoreLabel = taskId === null ? "初回" : scoreMode === "latest" ? "最新" : scoreMode === "best" ? "最高" : "初回";
   const dayRecords = records.filter(item => item.dateKey === selectedDate);
   const selected = detailTask === null && taskId === null ? dayRecords[0] : dayRecords.find(item => item.taskId === (detailTask ?? taskId));
   const history = selected?.history ?? [];
-  const detailLoading = trendLoading && dates.split(",").includes(selectedDate) && !(selectedDate in byDate);
+  const detailLoading = trendLoading && days.some(day => day.dateKey === selectedDate) && !available.has(selectedDate);
   const logRecords = records.filter(record => taskId === null || record.taskId === taskId);
   const logDates = [...new Set(logRecords.map(record => record.dateKey))];
   const visibleDates = new Set(logDates.slice(0, logLimit));
@@ -321,7 +344,7 @@ const CalculationRecords = ({ db, familyId, uid, sample, sampleAttempts }: Calcu
       <CalculationGraph data={trend} valueKey="score" title={`日付別・${scoreLabel}得点`} goal={goals.score} range={range} />
       <CalculationGraph data={trend} valueKey="elapsedSeconds" title="日付別・初回所要時間" goal={goals.elapsedSeconds} range={range} />
     </div>}
-    <section className="design20-calculation-log"><h3>日ごとの記録</h3><p>表示中の課題を日付順に確認できます。</p><div className="design20-calculation-log-list">{logRecords.filter(record => visibleDates.has(record.dateKey)).map(record => <button key={JSON.stringify([record.dateKey, record.taskId])} className={"w-full rounded-xl border p-3 text-left " + (selectedDate === record.dateKey && selected?.taskId === record.taskId ? "border-blue-500 bg-blue-50" : "border-slate-100")} onClick={() => selectDay(record.dateKey, record.taskId)}><strong>{record.dateKey} / {record.taskLabel}</strong><p>初回 {record.firstScore}/7 ・ {formatCalculationTime(record.firstElapsedSeconds)}</p><p>最新 {record.latestScore}/7 ・ {formatCalculationTime(record.latestElapsedSeconds)}</p><p className="text-sm">最高 {record.bestScore}/7 / 解き直し{record.attemptCount - 1}回 / {record.bestScore === 7 ? "7/7達成" : "チャレンジ中"}</p></button>)}</div>{logDates.length > logLimit && <button className="mt-3 w-full rounded-xl bg-slate-100 p-3 font-bold" onClick={() => setLogLimit(logLimit + 30)}>もっと前の日を見る</button>}</section>
+    <section className="design20-calculation-log"><h3>日ごとの記録</h3><p>表示中の課題を日付順に確認できます。</p><div className="design20-calculation-log-list">{logRecords.filter(record => visibleDates.has(record.dateKey)).map(record => <button key={JSON.stringify([record.dateKey, record.taskId])} className={"w-full rounded-xl border p-3 text-left " + (selectedDate === record.dateKey && selected?.taskId === record.taskId ? "border-blue-500 bg-blue-50" : "border-slate-100")} onClick={() => selectDay(record.dateKey, record.taskId)}><strong>{record.dateKey} / {record.taskLabel}</strong><p>初回 {record.firstScore}/7 ・ {formatCalculationTime(record.firstElapsedSeconds)}</p><p>最新 {record.latestScore}/7 ・ {formatCalculationTime(record.latestElapsedSeconds)}</p><p className="text-sm">最高 {record.bestScore}/7 / 解き直し{record.attemptCount - 1}回 / {record.bestScore === 7 ? "7/7達成" : "チャレンジ中"}</p></button>)}</div>{(logDates.length > logLimit || (!sample && size !== null && (dayPage?.rows.length ?? 0) > size)) && <button className="mt-3 w-full rounded-xl bg-slate-100 p-3 font-bold" onClick={() => setLogLimit(logLimit + 30)}>もっと前の日を見る</button>}</section>
     <section ref={detailRef} className="design20-calculation-detail scroll-mt-4">
       <h3 className="font-black">{selectedDate} / {selected?.taskLabel ?? "課題未指定"} / この日の解き直し</h3>
       <p className="text-sm text-slate-600">解き直しで解く問題数が違う場合、時間だけでは比べられないよ。短い時間でも得点が下がったときは、改善したとはいえないよ。</p>
